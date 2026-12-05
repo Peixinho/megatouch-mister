@@ -65,6 +65,9 @@ reg [1:0] present = 0;
 wire io_wr = io_write & |present;
 wire sel_absent = ~present[drv_addr[4]];     // selected device not mounted
 wire io_cmd = io_wr && io_address == 7 && ~sel_absent;
+// DSC (seek complete) whenever ready and not busy, like real drives (0x50). Mitsumi MTMCDAI.SYS waits
+// for DSC or 0x00 before each ATAPI packet and otherwise times out (16 s per command).
+wire [7:0] status_dsc = status | {3'b000, status[6] & ~status[7], 4'b0000};
 
 //------------------------------------------------------------------------------
 
@@ -80,8 +83,8 @@ always @(posedge clk) if(io_read) begin
 				   4: io_readdata <= (hob ? cylinder[23:16]    : cylinder[7:0]     );
 				   5: io_readdata <= (hob ? cylinder[31:24]    : cylinder[15:8]    );
 				   6: io_readdata <= drv_addr;
-				   7: io_readdata <= status;
-				  14: io_readdata <= status;
+				   7: io_readdata <= status_dsc;
+				  14: io_readdata <= status_dsc;
 				  15: io_readdata <= { 2'b10, ~drv_addr[3:0], ~drv_addr[4], drv_addr[4]};
 			default: io_readdata <= 0;
 		endcase
