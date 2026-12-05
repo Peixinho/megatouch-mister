@@ -40,6 +40,14 @@ module system
 
 	input   [5:0] bootcfg,
 	input         uma_ram,
+
+	// Merit Megatouch XL I/O card
+	input         merit_setup,
+	input         merit_calibrate,
+	input   [3:0] merit_coin,
+	input         merit_key_wr,
+	input   [7:0] merit_key_addr,
+	input   [7:0] merit_key_data,
 	output  [7:0] syscfg,
 
 	input         clk_uart1,
@@ -241,6 +249,7 @@ reg         joy_cs;
 reg         rtc_cs;
 reg         fm_cs;
 reg         sb_cs;
+reg         merit_cs;
 reg         gus_cs;
 reg         uart1_cs;
 reg         uart2_cs;
@@ -329,7 +338,8 @@ l2_cache cache
 	.VGA_RD_SEG        (video_rd_seg),
 	.VGA_FB_EN         (video_fb_en),
 
-	.uma_ram           (uma_ram)
+	.uma_ram           (uma_ram),
+	.merit_bank        (merit_bank)
 );
 
 ao486 ao486
@@ -391,7 +401,8 @@ always @(posedge clk_sys) begin
 	ps2_ctl_cs    <= ({iobus_address[15:4], 4'd0} == 16'h0090);
 	rtc_cs        <= ({iobus_address[15:1], 1'd0} == 16'h0070);
 	fm_cs         <= ({iobus_address[15:2], 2'd0} == 16'h0388);
-	sb_cs         <= ({iobus_address[15:4], 4'd0} == 16'h0220);
+	sb_cs         <= ({iobus_address[15:4], 4'd0} == 16'h0260); // moved from 0x220: Merit I/O card lives at 0x220-0x22F
+	merit_cs      <= ({iobus_address[15:3], 3'd0} == 16'h0228);
 	gus_cs        <= ({iobus_address[15:4], 4'd0} == 16'h0240) || ({iobus_address[15:4], 4'd0} == 16'h0340);
 	uart1_cs      <= ({iobus_address[15:3], 3'd0} == 16'h03F8);
 	uart2_cs      <= ({iobus_address[15:3], 3'd0} == 16'h02F8);
@@ -435,7 +446,33 @@ wire [7:0] iobus_readdata8 =
 	( mpu_cs                                 ) ? mpu_readdata      :
 	( vga_b_cs|vga_c_cs|vga_d_cs             ) ? vga_io_readdata   :
 	( joy_cs                                 ) ? joystick_readdata :
+	( merit_cs                               ) ? merit_readdata    :
 	                                             8'hFF;
+
+wire [7:0] merit_readdata;
+wire [4:0] merit_bank;
+
+merit_io merit_io
+(
+	.clk           (clk_sys),
+	.reset         (reset),
+
+	.io_address    (iobus_address[3:0]),
+	.io_read       (iobus_read & merit_cs),
+	.io_write      (iobus_write & merit_cs),
+	.io_writedata  (iobus_writedata[7:0]),
+	.io_readdata   (merit_readdata),
+
+	.btn_setup     (merit_setup),
+	.btn_calibrate (merit_calibrate),
+	.coin          (merit_coin),
+
+	.bank          (merit_bank),
+
+	.key_wr        (merit_key_wr),
+	.key_addr      (merit_key_addr),
+	.key_data      (merit_key_data)
+);
 
 iobus iobus
 (

@@ -40,7 +40,10 @@ module l2_cache #(parameter ADDRBITS = 24)
 	input   [5:0] VGA_RD_SEG,
 	input         VGA_FB_EN,
 
-	input         uma_ram
+	input         uma_ram,
+
+	// Merit Megatouch XL I/O card: bank shown in the 64KB window at 0xD0000
+	input   [4:0] merit_bank
 );
 
 
@@ -190,6 +193,11 @@ wire rom_rgn = uma_ram ? (CPU_ADDR[ADDRBITS+1:14] == 'hC) || (CPU_ADDR[ADDRBITS+
                        : (CPU_ADDR[ADDRBITS+1:16] == 'h3);                                     // = 0xC0000-0xFFFFF (VGA-ROM...BIOS-ROM) (UMA RAM disabled)
 wire vga_rgn = (CPU_ADDR[ADDRBITS+1:15] == 'h5)  && ((CPU_ADDR[14:13] & vga_mask) == vga_cmp); // = 0xA0000-0xBFFFF (VGA: exact region depends on VGA_MODE)
 wire shr_rgn = (CPU_ADDR[ADDRBITS+1:11] == 'h67) && shr_rgn_en;                                // = 0xCE000-0xCFFFF (used by shared folder)
+wire nvr_rgn = (CPU_ADDR[ADDRBITS+1:13] == 'h19);                                              // = 0xC8000-0xCFFFF (Merit I/O card battery-backed RAM, writable)
+wire mrt_rgn = (CPU_ADDR[ADDRBITS+1:14] == 'hD);                                               // = 0xD0000-0xDFFFF (Merit I/O card banked ROM/flash window, read-only)
+
+// Merit ROM/flash image lives in DDR at byte 0xF600000 + bank*64KB (just below the VGA framebuffer at 0xF800000)
+wire [11:0] merit_seg = {7'b1111011, merit_bank};
 
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 
@@ -300,8 +308,12 @@ always @(posedge CLK) begin
 									state   <= VGAWAIT;
 								end
 							end
+							else if (mrt_rgn & ram_rgn) begin
+								ram_addr[24:13]  <= merit_seg;
+								read_addr[24:13] <= merit_seg;
+							end
 						end
-						else if (CPU_WE & (~rom_rgn | shr_rgn) & ram_rgn) begin
+						else if (CPU_WE & ((~rom_rgn & ~mrt_rgn) | shr_rgn | nvr_rgn) & ram_rgn) begin
 							if (vga_rgn) begin
 								if(VGA_FB_EN) begin
 									ram_addr[24:13]  <= {6'b111110, VGA_WR_SEG};

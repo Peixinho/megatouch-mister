@@ -35,7 +35,9 @@ module tlb_memtype(
 
 //------------------------------------------------------------------------------
 
-assign cache_disable = (physical[31:4] >= 28'h000A000 && physical[31:4] < 28'h000C000);
+// 0xA0000-0xBFFFF: VGA. 0xD0000-0xDFFFF: Merit I/O card bank-switched window (contents change on bank switch).
+assign cache_disable = (physical[31:4] >= 28'h000A000 && physical[31:4] < 28'h000C000) ||
+                       (physical[31:4] >= 28'h000D000 && physical[31:4] < 28'h000E000);
 
 assign write_transparent = (physical[31:4] >= 28'h000A000 && physical[31:4] < 28'h000C000);
 

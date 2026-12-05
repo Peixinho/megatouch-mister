@@ -61,6 +61,8 @@ localparam CONF_STR =
 	"S4,VHDISOCUECHD,IDE 1-0;",
 	"S5,VHDISOCUECHD,IDE 1-1;",
 	"-;",
+	"F1,ROM,Load Megatouch ROM;",
+	"-;",
 	"oJM,CPU Preset,User Defined,~PC XT-7MHz,~PC AT-8MHz,~PC AT-10MHz,~PC AT-20MHz,~PS/2-20MHz,~386SX-25MHz,~386DX-33Mhz,~386DX-40Mhz,~486SX-33Mhz,~486DX-33Mhz,MAX (unstable);",
 	"-;",
 	"P1,Audio & Video;",
@@ -199,6 +201,13 @@ hps_io #(.CONF_STR(CONF_STR), .CONF_STR_BRAM(0), .PS2DIV(2000), .PS2WE(1), .WIDE
 	.joystick_l_analog_1(joystick_l_analog_1),
 	.joystick_r_analog_0(joystick_r_analog_0),
 	.joystick_r_analog_1(joystick_r_analog_1),
+
+	.ioctl_download(ioctl_download),
+	.ioctl_index(ioctl_index),
+	.ioctl_wr(ioctl_wr),
+	.ioctl_addr(ioctl_addr),
+	.ioctl_dout(ioctl_dout),
+	.ioctl_wait(ioctl_wait),
 
 	.EXT_BUS(EXT_BUS)
 );
@@ -573,6 +582,83 @@ assign VIDEO_ARY = fb_en ? fb_ary : ary;
 
 assign DDRAM_ADDR[28:25] = 4'h3;
 
+//////////////////////////// Megatouch XL ////////////////////////////
+
+wire        ioctl_download;
+wire [15:0] ioctl_index;
+wire        ioctl_wr;
+wire [26:0] ioctl_addr;
+wire [15:0] ioctl_dout;
+wire        ioctl_wait;
+
+wire        merit_load = ioctl_download && (ioctl_index[5:0] == 6'd1);
+wire        merit_loading;
+wire [24:0] ldr_ddr_addr;
+wire [63:0] ldr_ddr_din;
+wire  [7:0] ldr_ddr_be;
+wire        ldr_ddr_we;
+wire        merit_key_wr;
+wire  [7:0] merit_key_addr;
+wire  [7:0] merit_key_data;
+
+merit_loader merit_loader
+(
+	.clk            (clk_sys),
+	.ioctl_download (merit_load),
+	.ioctl_wr       (ioctl_wr),
+	.ioctl_addr     (ioctl_addr),
+	.ioctl_dout     (ioctl_dout),
+	.ioctl_wait     (ioctl_wait),
+	.active         (merit_loading),
+	.ddr_addr       (ldr_ddr_addr),
+	.ddr_din        (ldr_ddr_din),
+	.ddr_be         (ldr_ddr_be),
+	.ddr_we         (ldr_ddr_we),
+	.ddr_busy       (DDRAM_BUSY),
+	.key_wr         (merit_key_wr),
+	.key_addr       (merit_key_addr),
+	.key_data       (merit_key_data)
+);
+
+// DDR: the loader owns the port while loading (the PC is held in reset meanwhile)
+wire [24:0] sys_ddram_addr;
+wire [63:0] sys_ddram_din;
+wire  [7:0] sys_ddram_be;
+wire  [7:0] sys_ddram_burstcnt;
+wire        sys_ddram_rd;
+wire        sys_ddram_we;
+
+assign DDRAM_ADDR[24:0] = merit_loading ? ldr_ddr_addr : sys_ddram_addr;
+assign DDRAM_DIN        = merit_loading ? ldr_ddr_din  : sys_ddram_din;
+assign DDRAM_BE         = merit_loading ? ldr_ddr_be   : sys_ddram_be;
+assign DDRAM_BURSTCNT   = merit_loading ? 8'd1         : sys_ddram_burstcnt;
+assign DDRAM_RD         = merit_loading ? 1'b0         : sys_ddram_rd;
+assign DDRAM_WE         = merit_loading ? ldr_ddr_we   : sys_ddram_we;
+
+// Cabinet inputs: gamepad Select = Coin 1, R1 = Coin 2, R2 = Setup, L2 = Calibrate
+// keyboard: 5/6/7/8 = Coin 1-4, F2 = Setup, F3 = Calibrate (MAME-like)
+reg  [3:0] kb_coin;
+reg        kb_setup, kb_calibrate;
+always @(posedge clk_sys) begin
+	reg old_stb;
+	old_stb <= ps2_key[10];
+	if (old_stb ^ ps2_key[10]) begin
+		case (ps2_key[8:0])
+			9'h02E: kb_coin[0]   <= ps2_key[9]; // 5
+			9'h036: kb_coin[1]   <= ps2_key[9]; // 6
+			9'h03D: kb_coin[2]   <= ps2_key[9]; // 7
+			9'h03E: kb_coin[3]   <= ps2_key[9]; // 8
+			9'h006: kb_setup     <= ps2_key[9]; // F2
+			9'h004: kb_calibrate <= ps2_key[9]; // F3
+			default: ;
+		endcase
+	end
+end
+
+wire [3:0] merit_coin      = kb_coin | {2'b00, joystick_0[10], joystick_0[9]};
+wire       merit_setup     = kb_setup | joystick_0[12];
+wire       merit_calibrate = kb_calibrate | joystick_0[13];
+
 system system
 (
 	.clk_sys              (clk_sys),
@@ -689,18 +775,25 @@ system system
 	.mpu_tx               (mpu_tx),
 
 	.uma_ram              (status[57]),
+
+	.merit_setup          (merit_setup),
+	.merit_calibrate      (merit_calibrate),
+	.merit_coin           (merit_coin),
+	.merit_key_wr         (merit_key_wr),
+	.merit_key_addr       (merit_key_addr),
+	.merit_key_data       (merit_key_data),
 	.bootcfg              (status[37:32]),
 
 	.DDRAM_CLK            (DDRAM_CLK),
-	.DDRAM_ADDR           (DDRAM_ADDR[24:0]),
-	.DDRAM_DIN            (DDRAM_DIN),
+	.DDRAM_ADDR           (sys_ddram_addr),
+	.DDRAM_DIN            (sys_ddram_din),
 	.DDRAM_DOUT           (DDRAM_DOUT),
 	.DDRAM_DOUT_READY     (DDRAM_DOUT_READY),
-	.DDRAM_BE             (DDRAM_BE),
-	.DDRAM_BURSTCNT       (DDRAM_BURSTCNT),
+	.DDRAM_BE             (sys_ddram_be),
+	.DDRAM_BURSTCNT       (sys_ddram_burstcnt),
 	.DDRAM_BUSY           (DDRAM_BUSY),
-	.DDRAM_RD             (DDRAM_RD),
-	.DDRAM_WE             (DDRAM_WE),
+	.DDRAM_RD             (sys_ddram_rd),
+	.DDRAM_WE             (sys_ddram_we),
 
 	.pll_locked           (pll_locked),
 	.SDRAM_DQ             (SDRAM_DQ),
@@ -724,7 +817,7 @@ always @(posedge clk_sys) begin
 	reg init_reset_n = 0;
 	reg old_rst = 0;
 
-	reset <= buttons[1] | status[0] | RESET | ~init_reset_n;
+	reset <= buttons[1] | status[0] | RESET | ~init_reset_n | merit_loading;
 
 	old_rst <= status[0];
 	if(old_rst & ~status[0]) init_reset_n <= 1;
