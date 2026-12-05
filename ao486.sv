@@ -62,6 +62,8 @@ localparam CONF_STR =
 	"S5,VHDISOCUECHD,IDE 1-1;",
 	"-;",
 	"F1,ROM,Load Megatouch ROM;",
+	"oT,COM1,Touchscreen,Serial port;",
+	"oU,Touch pointer,Mouse,Analog + Btn1;",
 	"-;",
 	"oJM,CPU Preset,User Defined,~PC XT-7MHz,~PC AT-8MHz,~PC AT-10MHz,~PC AT-20MHz,~PS/2-20MHz,~386SX-25MHz,~386DX-33Mhz,~386DX-40Mhz,~486SX-33Mhz,~486DX-33Mhz,MAX (unstable);",
 	"-;",
@@ -147,6 +149,7 @@ wire        ps2_kbd_data_out;
 wire        ps2_kbd_clk_in;
 wire        ps2_kbd_data_in;
 wire [10:0] ps2_key;
+wire [24:0] ps2_mouse;
 
 wire        ps2_mouse_clk_out;
 wire        ps2_mouse_data_out;
@@ -182,6 +185,7 @@ hps_io #(.CONF_STR(CONF_STR), .CONF_STR_BRAM(0), .PS2DIV(2000), .PS2WE(1), .WIDE
 	.ps2_mouse_data_out(ps2_mouse_data_out),
 	.ps2_mouse_clk_in(ps2_mouse_clk_in),
 	.ps2_mouse_data_in(ps2_mouse_data_in),
+	.ps2_mouse(ps2_mouse),
 
 	.buttons(buttons),
 	.status(status),
@@ -409,10 +413,41 @@ wire hps_mpu = (uart1_mode >= 3);
 
 assign UART_RTS  = ~hps_mpu & uart1_rts;
 assign UART_DTR  = ~hps_mpu & uart1_dtr;
-assign uart1_cts = ~hps_mpu & UART_CTS;
-assign uart1_dcd = ~hps_mpu & UART_DSR;
-assign uart1_dsr = ~hps_mpu & UART_DSR;
-assign uart1_rx  = ~hps_mpu & UART_RXD;
+//////////////////////////// Megatouch XL touchscreen on COM1 ////////////////////////////
+
+wire        touch_com1 = ~status[61];
+wire [13:0] touch_x, touch_y;
+wire        touch_pressed;
+wire        touch_txd;
+
+touch_pointer touch_pointer
+(
+	.clk           (clk_uart1),
+	.reset         (RESET),
+	.use_analog    (status[62]),
+	.ps2_mouse     (ps2_mouse),
+	.analog        (joystick_l_analog_0),
+	.analog_button (joystick_0[4]),
+	.x             (touch_x),
+	.y             (touch_y),
+	.touch         (touch_pressed)
+);
+
+microtouch #(.CLK_HZ(60_000_000)) microtouch
+(
+	.clk   (clk_uart1),
+	.reset (RESET),
+	.rxd   (uart1_tx),
+	.txd   (touch_txd),
+	.touch (touch_pressed),
+	.x     (touch_x),
+	.y     (touch_y)
+);
+
+assign uart1_cts = touch_com1 ? 1'b0 : ~hps_mpu & UART_CTS;
+assign uart1_dcd = touch_com1 ? 1'b0 : ~hps_mpu & UART_DSR;
+assign uart1_dsr = touch_com1 ? 1'b0 : ~hps_mpu & UART_DSR;
+assign uart1_rx  = touch_com1 ? touch_txd : ~hps_mpu & UART_RXD;
 assign mpu_rx    = ~hps_mpu ? midi_rx : UART_RXD;
 assign UART_TXD  = ~hps_mpu ? uart1_tx : (mpu_tx & ~mt32_use);
 
