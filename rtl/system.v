@@ -251,6 +251,7 @@ reg         rtc_cs;
 reg         fm_cs;
 reg         sb_cs;
 reg         merit_cs;
+reg         codec_cs;
 wire        ide0_irq, ide1_irq;
 assign      irq[14] = ide_swap ? ide1_irq : ide0_irq;
 assign      irq[15] = ide_swap ? ide0_irq : ide1_irq;
@@ -409,6 +410,7 @@ always @(posedge clk_sys) begin
 	fm_cs         <= ({iobus_address[15:2], 2'd0} == 16'h0388);
 	sb_cs         <= ({iobus_address[15:4], 4'd0} == 16'h0260); // moved from 0x220: Merit I/O card lives at 0x220-0x22F
 	merit_cs      <= ({iobus_address[15:3], 3'd0} == 16'h0228);
+	codec_cs      <= ({iobus_address[15:2], 2'd0} == 16'h0224); // CS4231 codec of the Megatouch XL
 	gus_cs        <= ({iobus_address[15:4], 4'd0} == 16'h0240) || ({iobus_address[15:4], 4'd0} == 16'h0340);
 	uart1_cs      <= ({iobus_address[15:3], 3'd0} == 16'h03F8);
 	uart2_cs      <= ({iobus_address[15:3], 3'd0} == 16'h02F8);
@@ -453,7 +455,39 @@ wire [7:0] iobus_readdata8 =
 	( vga_b_cs|vga_c_cs|vga_d_cs             ) ? vga_io_readdata   :
 	( joy_cs                                 ) ? joystick_readdata :
 	( merit_cs                               ) ? merit_readdata    :
+	( codec_cs                               ) ? codec_readdata    :
 	                                             8'hFF;
+
+wire  [7:0] codec_readdata;
+wire        codec_dma_req;
+wire        codec_irq;
+wire [15:0] codec_l, codec_r;
+wire [15:0] sb_raw_l, sb_raw_r;
+wire        dma_ch1_ack;
+
+cs4231 cs4231
+(
+	.clk           (clk_sys),
+	.reset         (reset),
+	.clock_rate    (clock_rate),
+
+	.io_address    (iobus_address[1:0]),
+	.io_read       (iobus_read & codec_cs),
+	.io_write      (iobus_write & codec_cs),
+	.io_writedata  (iobus_writedata[7:0]),
+	.io_readdata   (codec_readdata),
+
+	.dma_req       (codec_dma_req),
+	.dma_ack       (dma_ch1_ack & codec_dma_req),
+	.dma_readdata  (dma_sb_readdata_8),
+
+	.irq           (codec_irq),
+	.sample_l      (codec_l),
+	.sample_r      (codec_r)
+);
+
+// DMA channel 1 is shared: the codec has priority while it requests
+assign dma_sb_ack_8 = dma_ch1_ack & ~codec_dma_req;
 
 wire [7:0] merit_readdata;
 wire [4:0] merit_bank;
@@ -535,8 +569,8 @@ dma dma
 	.dma_2_readdata    (dma_floppy_readdata),
 	.dma_2_writedata   (dma_floppy_writedata),
 
-	.dma_1_req         (dma_sb_req_8),
-	.dma_1_ack         (dma_sb_ack_8),
+	.dma_1_req         (dma_sb_req_8 | codec_dma_req),
+	.dma_1_ack         (dma_ch1_ack),
 	.dma_1_readdata    (dma_sb_readdata_8),
 	.dma_1_writedata   (dma_sb_writedata[7:0]),
 
@@ -782,8 +816,8 @@ sound sound
 
 	.sample_cms_l      (sample_cms_l),
 	.sample_cms_r      (sample_cms_r),
-	.sample_sb_l       (sample_sb_l),
-	.sample_sb_r       (sample_sb_r),
+	.sample_sb_l       (sb_raw_l),
+	.sample_sb_r       (sb_raw_r),
 	.sample_opl_l      (sample_opl_l),
 	.sample_opl_r      (sample_opl_r),
 
@@ -840,7 +874,13 @@ gus gus
 );
 
 // GUS uses IRQ5 if SB doesn't occupy it, otherwise IRQ7
-assign irq[5]  = (sb_irq_5_en & sb_irq) | (~sb_irq_5_en & gus_irq);
+// Sound Blaster DSP output plus the CS4231 codec, saturated
+wire [16:0] mix_l = {sb_raw_l[15], sb_raw_l} + {codec_l[15], codec_l};
+wire [16:0] mix_r = {sb_raw_r[15], sb_raw_r} + {codec_r[15], codec_r};
+assign sample_sb_l = (mix_l[16] != mix_l[15]) ? {mix_l[16], {15{~mix_l[16]}}} : mix_l[15:0];
+assign sample_sb_r = (mix_r[16] != mix_r[15]) ? {mix_r[16], {15{~mix_r[16]}}} : mix_r[15:0];
+
+assign irq[5]  = (sb_irq_5_en & sb_irq) | (~sb_irq_5_en & gus_irq) | codec_irq;
 assign irq[7]  = (sb_irq_7_en & sb_irq) | ( sb_irq_5_en & gus_irq);
 assign irq[10] = (sb_irq_10_en & sb_irq);
 

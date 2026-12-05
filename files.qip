@@ -20,6 +20,7 @@ set_global_assignment -name VERILOG_FILE rtl/soc/rtc.v
 set_global_assignment -name VERILOG_FILE rtl/soc/vga.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/ds1205.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/merit_io.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/cs4231.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/merit_loader.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/microtouch.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/soc/merit/touch_pointer.sv
