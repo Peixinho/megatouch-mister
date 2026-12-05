@@ -64,6 +64,7 @@ localparam CONF_STR =
 	"F1,ROM,Load Megatouch ROM;",
 	"oT,COM1,Touchscreen,Serial port;",
 	"oU,Touch pointer,Mouse,Analog + Btn1;",
+	"oV,CD on IDE 1-0 seen as,Primary (Megatouch),Secondary;",
 	"-;",
 	"oJM,CPU Preset,User Defined,~PC XT-7MHz,~PC AT-8MHz,~PC AT-10MHz,~PC AT-20MHz,~PS/2-20MHz,~386SX-25MHz,~386DX-33Mhz,~386DX-40Mhz,~486SX-33Mhz,~486DX-33Mhz,MAX (unstable);",
 	"-;",
@@ -810,6 +811,7 @@ system system
 	.mpu_tx               (mpu_tx),
 
 	.uma_ram              (status[57]),
+	.ide_swap             (~status[63]),
 
 	.merit_setup          (merit_setup),
 	.merit_calibrate      (merit_calibrate),

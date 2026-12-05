@@ -42,6 +42,7 @@ module system
 	input         uma_ram,
 
 	// Merit Megatouch XL I/O card
+	input         ide_swap,        // 1: IDE 1-x answers at 0x1F0/IRQ14, IDE 0-x at 0x170/IRQ15
 	input         merit_setup,
 	input         merit_calibrate,
 	input   [3:0] merit_coin,
@@ -250,6 +251,9 @@ reg         rtc_cs;
 reg         fm_cs;
 reg         sb_cs;
 reg         merit_cs;
+wire        ide0_irq, ide1_irq;
+assign      irq[14] = ide_swap ? ide1_irq : ide0_irq;
+assign      irq[15] = ide_swap ? ide0_irq : ide1_irq;
 reg         gus_cs;
 reg         uart1_cs;
 reg         uart2_cs;
@@ -387,8 +391,10 @@ ao486 ao486
 );
 
 always @(posedge clk_sys) begin
-	ide0_cs       <= ({iobus_address[15:3], 3'd0} == 16'h01F0) || ({iobus_address[15:0]} == 16'h03F6);
-	ide1_cs       <= ({iobus_address[15:3], 3'd0} == 16'h0170) || ({iobus_address[15:0]} == 16'h0376);
+	ide0_cs       <= ide_swap ? (({iobus_address[15:3], 3'd0} == 16'h0170) || ({iobus_address[15:0]} == 16'h0376))
+	                         : (({iobus_address[15:3], 3'd0} == 16'h01F0) || ({iobus_address[15:0]} == 16'h03F6));
+	ide1_cs       <= ide_swap ? (({iobus_address[15:3], 3'd0} == 16'h01F0) || ({iobus_address[15:0]} == 16'h03F6))
+	                         : (({iobus_address[15:3], 3'd0} == 16'h0170) || ({iobus_address[15:0]} == 16'h0376));
 	joy_cs        <= ({iobus_address[15:0]      } == 16'h0201);
 	floppy0_cs    <= ({iobus_address[15:2], 2'd0} == 16'h03F0) || ({iobus_address[15:1], 1'd0} == 16'h03F4) || ({iobus_address[15:0]} == 16'h03F7) ;
 	dma_master_cs <= ({iobus_address[15:5], 5'd0} == 16'h00C0);
@@ -611,7 +617,7 @@ ide ide0
 	.mgmt_read         (mgmt_read & mgmt_ide0_cs),
 
 	.request           (ide0_request),
-	.irq               (irq[14])
+	.irq               (ide0_irq)
 );
 
 wire ide1_nodata;
@@ -643,7 +649,7 @@ ide ide1
 	.mgmt_read         (mgmt_read & mgmt_ide1_cs),
 
 	.request           (ide1_request),
-	.irq               (irq[15])
+	.irq               (ide1_irq)
 );
 
 joystick joystick
