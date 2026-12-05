@@ -60,12 +60,17 @@ assign drive_en = present;
 
 //------------------------------------------------------------------------------
 
+reg [7:0] drv_addr;
+reg [1:0] present = 0;
 wire io_wr = io_write & |present;
+wire sel_absent = ~present[drv_addr[4]];     // selected device not mounted
+wire io_cmd = io_wr && io_address == 7 && ~sel_absent;
 
 //------------------------------------------------------------------------------
 
 always @(posedge clk) if(io_read) begin
 	if(!present) io_readdata <= 32'hFFFFFFFF;
+	else if(sel_absent && io_address != 6 && io_address != 15) io_readdata <= 32'd0;
 	else begin
 		case(io_address)
 				   0: io_readdata <= status[3] ? {buf_q[31:16], (~io_32 & io_cnt[0]) ? buf_q[31:16] : buf_q[15:0]} : 32'd0;
@@ -129,7 +134,6 @@ always @(posedge clk) begin
 	else if(io_wr && io_address == 5)        {cylinder[31:24], cylinder[15:8]} <= {cylinder[15:8], io_writedata[7:0]};
 end
 
-reg [7:0] drv_addr;
 always @(posedge clk) begin
 	if(~rst_n)                               drv_addr <= 8'd0;
 	else if(mgmt_write && mgmt_address == 5) drv_addr <= mgmt_writedata[7:0];
@@ -139,14 +143,14 @@ end
 reg [7:0] cmd;
 always @(posedge clk) begin
 	if(~rst_n)                               cmd <= 8'd0;
-	else if(io_wr && io_address == 7)        cmd <= io_writedata[7:0];
+	else if(io_cmd)        cmd <= io_writedata[7:0];
 end
 
 reg [7:0] status = 0;
 always @(posedge clk) begin
 	if(reset)                                status <= 8'h80;
 	else if(mgmt_write && mgmt_address == 5) status <= {mgmt_writedata[15:14],1'b0,mgmt_writedata[12:11],2'b00,mgmt_writedata[8]};
-	else if(io_wr && io_address == 7)        status <= 8'h80;
+	else if(io_cmd)        status <= 8'h80;
 	else if(io_done & drq & last_read)       status <= 8'h40;
 	else if(io_done & drq)                   status <= 8'h80;
 end
@@ -169,14 +173,14 @@ always @(posedge clk) begin
 	if(~rst_n)                               io_wait <= 1'd0;
 	else if(sw_reset)                        io_wait <= use_wait;
 	else if(mgmt_write && mgmt_address == 5) io_wait <= 1'd0;
-	else if(io_wr && io_address == 7)        io_wait <= use_wait;
+	else if(io_cmd)        io_wait <= use_wait;
 	else if(io_done & drq)                   io_wait <= use_wait;
 end
 
 always @(posedge clk) begin
 	if(reset)                                request <= 3'b110; // reset
 	else if(mgmt_write && mgmt_address == 5) request <= 3'b000;
-	else if(io_wr && io_address == 7)        request <= 3'b100; // new command 
+	else if(io_cmd)        request <= 3'b100; // new command 
 	else if(io_done & drq & ~last_read)      request <= 3'b101; // data send/recv
 end
 
@@ -201,7 +205,6 @@ end
 //------------------------------------------------------------------------------
 
 reg [1:0] hob_ena = 0;
-reg [1:0] present = 0;
 always @(posedge clk) begin
 	if(mgmt_write && mgmt_address == 6 && mgmt_writedata[3]) {hob_ena[0], present[0]} <= mgmt_writedata[1:0];
 	if(mgmt_write && mgmt_address == 6 && mgmt_writedata[7]) {hob_ena[1], present[1]} <= mgmt_writedata[5:4];
