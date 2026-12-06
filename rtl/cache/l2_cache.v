@@ -690,8 +690,7 @@ always @(posedge CLK) begin
 			DBGWRITE:
 				if (!DDRAM_BUSY) begin
 					if (dbg_idx == 5'd20) begin
-						state   <= IDLE;
-						vgabusy <= 1'b0;
+						// freeze: the CPU stays stalled so memory (stack, heap) is kept as it was at the trap
 					end
 					else begin
 						ram_addr     <= DBG_BASE + dbg_idx;
