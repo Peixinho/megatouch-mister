@@ -594,32 +594,9 @@ always @(posedge CLK_VIDEO) begin
 	ary_i <= (!ar) ? 8'd3 : 8'd0;
 end
 
-wire [12:0] fb_arx, arx, fb_ary, ary;
-
-video_scale_int fb_scale
-(
-	.*,
-	.hsize(fb_width),
-	.vsize(fb_height),
-	.arx_o(fb_arx),
-	.ary_o(fb_ary)
-);
-
-video_freak video_freak
-(
-	.*,
-	.VGA_DE_IN(VGA_DE),
-	.VGA_DE(),
-	.ARX(arx_i),
-	.ARY(ary_i),
-	.CROP_SIZE(0),
-	.CROP_OFF(0),
-	.VIDEO_ARX(arx),
-	.VIDEO_ARY(ary)
-);
-
-assign VIDEO_ARX = fb_en ? fb_arx : arx;
-assign VIDEO_ARY = fb_en ? fb_ary : ary;
+// Megatouch: no integer-scale/crop stage (frees area for the x87 FPU); the selected aspect ratio goes straight to the scaler
+assign VIDEO_ARX = {1'b0, arx_i};
+assign VIDEO_ARY = {1'b0, ary_i};
 
 ////////////////////////////////////////////////////////////////////////
 
