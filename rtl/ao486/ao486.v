@@ -27,6 +27,9 @@
 `include "defines.v"
 
 module ao486 (
+	output      [31:0]  dbg_eip,     // EIP of the instruction in the write stage (debug)
+	output      [31:0]  dbg_cs_base,
+	output              dbg_pg,
 	input               clk,
 	input               rst_n,
 
@@ -123,6 +126,7 @@ wire [31:0] dec_eip;
 wire [31:0] rd_eip;
 wire [31:0] exe_eip;
 wire [31:0] wr_eip;
+assign dbg_eip = wr_eip;
 wire [3:0]  rd_consumed;
 wire [3:0]  exe_consumed;
 wire [3:0]  wr_consumed;
@@ -208,8 +212,10 @@ wire        wbinvddata_done;
 wire [1:0]  prefetch_cpl;
 wire [31:0] prefetch_eip;
 wire [63:0] cs_cache;
+assign dbg_cs_base = {cs_cache[63:56], cs_cache[39:16]};
 
 wire        cr0_pg;
+assign dbg_pg = cr0_pg;
 wire        cr0_wp;
 wire        cr0_am;
 wire        cr0_cd;

@@ -43,7 +43,14 @@ module l2_cache #(parameter ADDRBITS = 24)
 	input         uma_ram,
 
 	// Merit Megatouch XL I/O card: bank shown in the 64KB window at 0xD0000
-	input   [4:0] merit_bank
+	input   [4:0] merit_bank,
+
+	// debug trap: who writes zero over the timer vector (INT 08h at 0:20h)?
+	input  [31:0] dbg_eip,
+	input  [31:0] dbg_cs_base,
+	input         dbg_pg,
+	input         dbg_dma,
+	input  [23:0] dbg_dma_address
 );
 
 
@@ -83,7 +90,8 @@ localparam [3:0]
 	VGAWAIT       = 7,
 	VGABYTECHECK  = 8,
 	VGAWRITE      = 9,
-	ERASE         = 10;
+	ERASE         = 10,
+	DBGWRITE      = 11;
 
 // memory
 wire              [31:0] readdata_cache[0:ASSOCIATIVITY-1];
@@ -267,6 +275,62 @@ end
 
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 
+// ---- debug trap (written to DDR byte 0xFF80000, outside the PC RAM)
+// word 0: magic 'TRAP' + number of writes seen after the trap, word 1: {cs_base, eip}, word 2: flags,
+// word 3: {data, 2'b0, addr}, words 4..19: last 8 writes before (and including) the trap: {eip}, {flags, addr}
+localparam [24:0] DBG_BASE = 25'h1FF0000;
+wire        dbg_wr  = (state == IDLE) && !DDRAM_BUSY && CPU_WE;
+wire [31:0] dbg_bm  = {{8{CPU_BE[3]}}, {8{CPU_BE[2]}}, {8{CPU_BE[1]}}, {8{CPU_BE[0]}}};
+reg         dbg_trapped = 0, dbg_dumped = 0;
+reg  [31:0] dbg_t_eip, dbg_t_cs, dbg_t_data, dbg_after;
+reg  [29:0] dbg_t_addr;
+reg   [3:0] dbg_t_be;
+reg         dbg_t_pg, dbg_t_dma;
+reg  [23:0] dbg_t_dmaa;
+reg  [31:0] dbg_h_eip [0:7];
+reg  [35:0] dbg_h_inf [0:7];      // {dma, be[3:0], ...addr}
+reg   [4:0] dbg_idx;
+integer     dbg_k;
+always @(posedge CLK) begin
+	if (RESET) begin
+		dbg_trapped <= 0;
+		dbg_after   <= 0;
+	end
+	else if (dbg_wr) begin
+		if (!dbg_trapped) begin
+			for (dbg_k = 7; dbg_k > 0; dbg_k = dbg_k - 1) begin
+				dbg_h_eip[dbg_k] <= dbg_h_eip[dbg_k-1];
+				dbg_h_inf[dbg_k] <= dbg_h_inf[dbg_k-1];
+			end
+			dbg_h_eip[0] <= dbg_eip;
+			dbg_h_inf[0] <= {1'b0, dbg_dma, CPU_BE, CPU_ADDR};
+			if (CPU_ADDR == 30'h8 && CPU_BE != 4'h0 && (CPU_DIN & dbg_bm) == 32'd0) begin
+				dbg_trapped <= 1;
+				dbg_t_eip   <= dbg_eip;
+				dbg_t_cs    <= dbg_cs_base;
+				dbg_t_pg    <= dbg_pg;
+				dbg_t_dma   <= dbg_dma;
+				dbg_t_dmaa  <= dbg_dma_address;
+				dbg_t_addr  <= CPU_ADDR;
+				dbg_t_data  <= CPU_DIN;
+				dbg_t_be    <= CPU_BE;
+			end
+		end
+		else if (~&dbg_after) dbg_after <= dbg_after + 1'd1;
+	end
+end
+
+reg [63:0] dbg_word;
+always @(*) begin
+	case (dbg_idx)
+		0: dbg_word = {dbg_after, 32'h50415254};
+		1: dbg_word = {dbg_t_cs, dbg_t_eip};
+		2: dbg_word = {8'd0, dbg_t_dmaa, 24'd0, 2'b00, dbg_t_pg, dbg_t_dma, dbg_t_be};
+		3: dbg_word = {dbg_t_data, 2'b00, dbg_t_addr};
+		default: dbg_word = (dbg_idx[0]) ? {28'd0, dbg_h_inf[(dbg_idx-5'd4)>>1]} : {32'd0, dbg_h_eip[(dbg_idx-5'd4)>>1]};
+	endcase
+end
+
 always @(posedge CLK) begin
 	reg [ASSO_BITS:0] i;
 	reg [ASSO_BITS-1:0] match;
@@ -287,6 +351,7 @@ always @(posedge CLK) begin
 		flash_cyc       <= 3'd0;
 		flash_id        <= 1'b0;
 		flash_armed     <= 1'b0;
+		dbg_dumped      <= 1'b0;
 	end
 	else begin
 		
@@ -414,6 +479,13 @@ always @(posedge CLK) begin
 								ram_we  <= 1'b1;
 								state   <= WRITEONE;
 							end
+						end
+
+						if (dbg_trapped && !dbg_dumped && !CPU_RD && !CPU_WE && !sav_start) begin
+							dbg_dumped <= 1'b1;
+							dbg_idx    <= 5'd0;
+							vgabusy    <= 1'b1;
+							state      <= DBGWRITE;
 						end
 
 						if (sav_start) begin                 // save header: new counter makes the firmware write the file
@@ -615,6 +687,22 @@ always @(posedge CLK) begin
 				end
 
 			// fill a flash sector (or the whole chip) with 0xFF, then invalidate the cache via START
+			DBGWRITE:
+				if (!DDRAM_BUSY) begin
+					if (dbg_idx == 5'd20) begin
+						state   <= IDLE;
+						vgabusy <= 1'b0;
+					end
+					else begin
+						ram_addr     <= DBG_BASE + dbg_idx;
+						ram_din      <= dbg_word;
+						ram_be       <= 8'hFF;
+						ram_burstcnt <= 8'h01;
+						ram_we       <= 1'b1;
+						dbg_idx      <= dbg_idx + 1'd1;
+					end
+				end
+
 			ERASE:
 				if (!DDRAM_BUSY) begin
 					if (erase_cnt == erase_end) begin

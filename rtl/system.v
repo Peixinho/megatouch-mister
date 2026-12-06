@@ -305,6 +305,9 @@ wire  [5:0] video_rd_seg;
 
 assign      DDRAM_CLK = clk_sys;
 
+wire [31:0] dbg_eip, dbg_cs_base;
+wire        dbg_pg;
+
 l2_cache cache
 (
 	.CLK               (clk_sys),
@@ -344,11 +347,20 @@ l2_cache cache
 	.VGA_FB_EN         (video_fb_en),
 
 	.uma_ram           (uma_ram),
-	.merit_bank        (merit_bank)
+	.merit_bank        (merit_bank),
+
+	.dbg_eip           (dbg_eip),
+	.dbg_cs_base       (dbg_cs_base),
+	.dbg_pg            (dbg_pg),
+	.dbg_dma           (dma_read | dma_write),
+	.dbg_dma_address   (dma_address)
 );
 
 ao486 ao486
 (
+	.dbg_eip           (dbg_eip),
+	.dbg_cs_base       (dbg_cs_base),
+	.dbg_pg            (dbg_pg),
 	.clk               (clk_sys),
 	.rst_n             (~reset),
 

@@ -14,7 +14,8 @@ l2_cache #(.ADDRBITS(24)) dut(.CLK(clk), .RESET(reset), .DISABLE(1'b0),
   .DDRAM_ADDR(daddr), .DDRAM_DIN(ddin), .DDRAM_DOUT(ddout), .DDRAM_DOUT_READY(ddready), .DDRAM_BE(dbe),
   .DDRAM_BURSTCNT(dbc), .DDRAM_BUSY(dbusy), .DDRAM_RD(drd), .DDRAM_WE(dwe),
   .VGA_ADDR(), .VGA_DIN(8'h00), .VGA_DOUT(), .VGA_MODE(3'd0), .VGA_RD(), .VGA_WE(),
-  .VGA_WR_SEG(6'd0), .VGA_RD_SEG(6'd0), .VGA_FB_EN(1'b0), .uma_ram(1'b0), .merit_bank(bank));
+  .VGA_WR_SEG(6'd0), .VGA_RD_SEG(6'd0), .VGA_FB_EN(1'b0), .uma_ram(1'b0), .merit_bank(bank),
+  .dbg_eip(32'h00C0FFEE), .dbg_cs_base(32'h00010000), .dbg_pg(1'b0), .dbg_dma(1'b0), .dbg_dma_address(24'h0));
 
 // ---- DDR model: sparse 64-bit words, default = pattern, random busy
 reg [63:0] mem [0:(1<<20)-1]; reg memv [0:(1<<20)-1];
@@ -108,6 +109,16 @@ initial begin
   check(rdw(HDR) >> 32, 32'h00003FFE, "header size");
   check(rdw(HDR) & 64'hFFFFFFFF, 1, "header counter");
   rd32(32'hC8010, v); check(v, 32'hFFFF77FF, "NVRAM after header write");
+  // debug trap: a zero write over INT 08h is recorded in DDR at word 0x1FF0000
+  wr8(32'h100, 8'h11);
+
+  wr8(32'h20, 8'h00); repeat(100) @(posedge clk);
+  check(rdw(25'h1FF0000) & 64'hFFFFFFFF, 64'h50415254, "trap magic");
+  check(rdw(25'h1FF0001), 64'h00010000_00C0FFEE, "trap cs/eip");
+  check(rdw(25'h1FF0003) & 64'h3FFFFFFF, 64'h8, "trap address");
+  check(rdw(25'h1FF0005) & 64'h3FFFFFFF, 64'h8, "history[0] address");
+  check(rdw(25'h1FF0007) & 64'h3FFFFFFF, 64'h40, "history[1] address");
+  rd32(32'h1000, v); check(v & 32'hFF, 32'h5A, "RAM after trap dump");
   if (errors) $display("FAIL: %0d errors", errors); else $display("PASS (%0d DDR writes)", writes);
   $finish;
 end
