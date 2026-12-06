@@ -63,6 +63,7 @@ set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ADAPTIVE=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
 set_global_assignment -name VERILOG_MACRO "NO_FBCD=1"
+set_global_assignment -name VERILOG_MACRO "MEGATOUCH_EVLOG=1"
 
 #set_global_assignment -name VERILOG_MACRO "MISTER_DUAL_SDRAM=1"
 

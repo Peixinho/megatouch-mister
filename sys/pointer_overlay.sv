@@ -87,10 +87,16 @@ reg  [1:0] scale;                       // 0: 1x, 1: 2x, 2: 3x
 reg        show, pressed;
 reg        old_vs;
 
-wire [11:0] win_w = hmax_s - hmin_s + 1'd1;
-wire [11:0] win_h = vmax_s - vmin_s + 1'd1;
-wire [25:0] mx    = x_s2 * win_w;
-wire [25:0] my    = y_s2 * win_h;
+// window size and the scaled position are registered (they only change between frames),
+// so the multiplies do not share a clock with the add at vsync
+reg  [11:0] win_w, win_h;
+reg  [25:0] mx, my;
+always @(posedge clk) begin
+	win_w <= hmax_s - hmin_s + 1'd1;
+	win_h <= vmax_s - vmin_s + 1'd1;
+	mx    <= x_s2 * win_w;
+	my    <= y_s2 * win_h;
+end
 
 always @(posedge clk) begin
 	old_vs <= vs_in;

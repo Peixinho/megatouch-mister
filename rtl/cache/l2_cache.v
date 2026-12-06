@@ -50,7 +50,14 @@ module l2_cache #(parameter ADDRBITS = 24)
 	input  [31:0] dbg_cs_base,
 	input         dbg_pg,
 	input         dbg_dma,
-	input  [23:0] dbg_dma_address
+	input  [23:0] dbg_dma_address,
+
+	// event log: CPU exceptions (hardware faults, not IRQs or INT n)
+	input         ev_exc,
+	input  [31:0] ev_exc_eip,
+	input  [31:0] ev_exc_info,      // {src[4:0], push_error, soft_int, soft_int_ib, vector[7:0], error_code[15:0]}
+	input         ev_fpu_busy,
+	input  [31:0] ev_cr2
 );
 
 
@@ -331,12 +338,66 @@ always @(*) begin
 		default: dbg_word = (dbg_idx[0]) ? {28'd0, dbg_h_inf[(dbg_idx-5'd4)>>1]} : {32'd0, dbg_h_eip[(dbg_idx-5'd4)>>1]};
 	endcase
 end
+`elsif MEGATOUCH_EVLOG
+// ---- exception event log in DDR (byte 0xFF80000 = HPS phys 0x3FF80000)
+// word 0: {drops[15:0], 'EV', count[31:0]} (written after every entry)
+// entry n at words 4 + 4*(n % 4096): {info, eip}, {fpu_busy, timestamp[30:0], cs_base}, {32'd0, cr2}, {32'd0, n}
+// info = {src[4:0], push_error, soft_int, soft_int_ib, vector[7:0], error_code[15:0]}
+// cr2 is sampled when the entry is written (a few clocks after the exception).
+localparam [24:0] DBG_BASE = 25'h1FF0000;
+localparam  [4:0] DBG_N    = 5'd5;
+reg  [31:0] ev_ts = 0;
+reg [127:0] ev_q;
+reg         ev_v = 0;
+reg  [31:0] ev_count = 0;
+reg  [15:0] ev_drop = 0;
+reg         dbg_dumped = 1'b0;
+reg   [4:0] dbg_idx;
+wire        dbg_trapped = ev_v;
+wire        ev_pop = (state == DBGWRITE) && !DDRAM_BUSY && (dbg_idx == DBG_N);
+always @(posedge CLK) begin
+	ev_ts <= ev_ts + 1'd1;
+	if (RESET) begin
+		ev_v     <= 1'b0;
+		ev_count <= 32'd0;
+		ev_drop  <= 16'd0;
+	end
+	else begin
+		if (ev_pop) begin
+			ev_v     <= 1'b0;
+			ev_count <= ev_count + 1'd1;
+		end
+		if (ev_exc) begin
+			if (!ev_v || ev_pop) begin
+				ev_v <= 1'b1;
+				ev_q <= {ev_fpu_busy, ev_ts[30:0], dbg_cs_base, ev_exc_info, ev_exc_eip};
+			end
+			else if (~&ev_drop) ev_drop <= ev_drop + 1'd1;
+		end
+	end
+end
+wire [24:0] ev_slot = DBG_BASE + 25'd4 + {11'd0, ev_count[11:0], 2'b00};
+reg  [63:0] dbg_word;
+reg  [24:0] dbg_addr;
+always @(*) begin
+	case (dbg_idx)
+		0: begin dbg_word = ev_q[63:0];              dbg_addr = ev_slot; end
+		1: begin dbg_word = ev_q[127:64];            dbg_addr = ev_slot + 25'd1; end
+		2: begin dbg_word = {32'd0, ev_cr2};         dbg_addr = ev_slot + 25'd2; end
+		3: begin dbg_word = {32'd0, ev_count};       dbg_addr = ev_slot + 25'd3; end
+		default: begin dbg_word = {ev_drop, 16'h4556, ev_count + 1'd1}; dbg_addr = DBG_BASE; end
+	endcase
+end
 `else
 wire dbg_trapped = 1'b0;
 reg  dbg_dumped  = 1'b0;
 reg  [4:0] dbg_idx;
 wire [63:0] dbg_word = 64'd0;
 localparam [24:0] DBG_BASE = 25'h1FF0000;
+`endif
+`ifndef MEGATOUCH_EVLOG
+localparam  [4:0] DBG_N    = 5'd20;
+wire [24:0] dbg_addr = DBG_BASE + dbg_idx;
 `endif
 
 always @(posedge CLK) begin
@@ -697,12 +758,15 @@ always @(posedge CLK) begin
 			// fill a flash sector (or the whole chip) with 0xFF, then invalidate the cache via START
 			DBGWRITE:
 				if (!DDRAM_BUSY) begin
-					if (dbg_idx == 5'd20) begin
+					if (dbg_idx == DBG_N) begin
 						state   <= IDLE;
 						vgabusy <= 1'b0;
+`ifdef MEGATOUCH_EVLOG
+						dbg_dumped <= 1'b0;              // ready for the next entry
+`endif
 					end
 					else begin
-						ram_addr     <= DBG_BASE + dbg_idx;
+						ram_addr     <= dbg_addr;
 						ram_din      <= dbg_word;
 						ram_be       <= 8'hFF;
 						ram_burstcnt <= 8'h01;

@@ -277,7 +277,9 @@ module pipeline(
     // iter-261b: settled arith datapath snapshot (lightened)
     output      [71:0]  fpu_trace_arith_snap,
     // iter-255: FPU-stage busy exposed for the fault-coincidence trace
-    output              exe_fpu_busy
+    output              exe_fpu_busy,
+    // Megatouch event log: current CR2 (page-fault address)
+    output      [31:0]  dbg_cr2
 );
 
 //------------------------------------------------------------------------------
@@ -428,6 +430,7 @@ wire        cr0_mp;
 wire        cr0_pe;
 
 wire [31:0] cr2;
+assign dbg_cr2 = cr2;
 
 wire [31:0] eax;
 wire [31:0] ebx;

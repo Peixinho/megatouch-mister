@@ -305,8 +305,11 @@ wire  [5:0] video_rd_seg;
 
 assign      DDRAM_CLK = clk_sys;
 
-wire [31:0] dbg_eip, dbg_cs_base;
+wire [31:0] dbg_eip, dbg_cs_base, dbg_cr2;
 wire        dbg_pg;
+wire        ev_exc;
+wire [31:0] ev_exc_eip, ev_exc_info;
+wire        ev_fpu_busy;
 
 l2_cache cache
 (
@@ -353,7 +356,12 @@ l2_cache cache
 	.dbg_cs_base       (dbg_cs_base),
 	.dbg_pg            (dbg_pg),
 	.dbg_dma           (dma_read | dma_write),
-	.dbg_dma_address   (dma_address)
+	.dbg_dma_address   (dma_address),
+	.ev_exc            (ev_exc),
+	.ev_exc_eip        (ev_exc_eip),
+	.ev_exc_info       (ev_exc_info),
+	.ev_fpu_busy       (ev_fpu_busy),
+	.ev_cr2            (dbg_cr2)
 );
 
 ao486 ao486
@@ -361,6 +369,11 @@ ao486 ao486
 	.dbg_eip           (dbg_eip),
 	.dbg_cs_base       (dbg_cs_base),
 	.dbg_pg            (dbg_pg),
+	.dbg_cr2           (dbg_cr2),
+	.fpu_trace_exc_evt      (ev_exc),
+	.fpu_trace_exc_eip      (ev_exc_eip),
+	.fpu_trace_exc_info     (ev_exc_info),
+	.fpu_trace_exe_fpu_busy (ev_fpu_busy),
 	.clk               (clk_sys),
 	.rst_n             (~reset),
 

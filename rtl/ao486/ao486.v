@@ -30,6 +30,7 @@ module ao486 (
 	output      [31:0]  dbg_eip,     // EIP of the instruction in the write stage (debug)
 	output      [31:0]  dbg_cs_base,
 	output              dbg_pg,
+	output      [31:0]  dbg_cr2,     // CR2 (debug)
 	input               clk,
 	input               rst_n,
 
@@ -577,6 +578,7 @@ memory memory_inst(
 //------------------------------------------------------------------------------
 
 pipeline pipeline_inst(
+    .dbg_cr2            (dbg_cr2),
     .clk                (clk),
     .rst_n              (rst_n),
     
