@@ -61,7 +61,10 @@ always @(posedge clk) begin
 	end
 
 	if (ioctl_download & ioctl_wr) begin
-		if (ioctl_addr < 27'h180000) begin
+		if (ioctl_addr >= 27'h100000 && ioctl_addr < 27'h180000) begin
+			// flash part of the bundle: skipped, the flash lives in the save area (l2_cache)
+		end
+		else if (ioctl_addr < 27'h100000) begin
 			ddr_addr <= DDR_BASE + {4'd0, ioctl_addr[23:3]};
 			ddr_din  <= {4{ioctl_dout}};
 			ddr_be   <= 8'b11 << {ioctl_addr[2:1], 1'b0};

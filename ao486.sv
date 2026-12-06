@@ -50,7 +50,7 @@ led fdd_led(clk_sys, |mgmt_req[7:6], LED_USER);
 `include "build_id.v"
 localparam CONF_STR =
 {
-	"AO486;UART115200:4000000(Turbo 115200),MIDI;",
+	"AO486;UART115200:4000000(Turbo 115200),MIDI,SS3FD00000:90000;",
 	"S0,IMGIMAVFD,Floppy A:;",
 	"S1,IMGIMAVFD,Floppy B:;",
 	"O12,Write Protect,None,A:,B:,A: & B:;",
@@ -61,7 +61,7 @@ localparam CONF_STR =
 	"S4,VHDISOCUECHD,IDE 1-0;",
 	"S5,VHDISOCUECHD,IDE 1-1;",
 	"-;",
-	"F1,ROM,Load Megatouch ROM;",
+	"FS1,ROM,Load Megatouch ROM;",
 	"oT,COM1,Touchscreen,Serial port;",
 	"oU,Touch pointer,Mouse,Analog + Btn1;",
 	"oV,CD on IDE 1-0 seen as,Primary (Megatouch),Secondary;",

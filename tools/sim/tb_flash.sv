@@ -57,7 +57,7 @@ task automatic fcmd(input [7:0] c);
 endtask
 
 integer errors=0; reg [31:0] v; integer k, bad;
-localparam [24:0] B16 = 25'h1FA0000, B17 = 25'h1FA2000;   // 64-bit word address of flash banks 16/17
+localparam [24:0] B16 = 25'h1FA2000, B17 = 25'h1FA4000, NVR = 25'h1FA1000, HDR = 25'h1FA0000;  // 64-bit word addresses
 task automatic check(input [31:0] got, input [31:0] exp, input [8*40-1:0] what);
   begin if (got !== exp) begin errors=errors+1; $display("FAIL %0s: got %08X expected %08X", what, got, exp); end
         else $display("ok   %0s: %08X", what, got); end
@@ -65,7 +65,10 @@ endtask
 initial begin
   repeat(5) @(posedge clk); reset = 1; repeat(5) @(posedge clk); reset = 0; repeat(400) @(posedge clk);   // START sweep
   // flash image pre-filled with 0xFF like the loader does (banks 16,17 first words)
-  for (k=0;k<8192;k=k+1) begin setw(B16+k, {64{1'b1}}); setw(B17+k, {64{1'b1}}); end
+  // save area as left by the firmware without a save file: zeros (stored inverted = erased)
+  for (k=0;k<8192;k=k+1) begin setw(B16+k, 0); setw(B17+k, 0); end
+  for (k=0;k<4096;k=k+1) setw(NVR+k, 0);
+  setw(HDR, 64'h00000000FFFFFFFF);
   $display("start done, state=%0d", dut.state);
   // normal RAM still works
   wr8(32'h1000, 8'h5A); rd32(32'h1000, v); check(v & 32'hFF, 32'h5A, "RAM byte write/read");
@@ -75,26 +78,37 @@ initial begin
   fcmd(8'h90); rd32(32'hD0000, v); check(v, 32'h0000A401, "autoselect ID");
   wr8(32'hD5555, 8'hF0); rd32(32'hD0000, v); check(v, 32'hFFFFFFFF, "after reset: array FF");
   // command writes must not modify the image
-  check(rdw(B16 + (32'h5555>>3)), {64{1'b1}}, "unlock writes left image intact");
+  check(rdw(B16 + (32'h5555>>3)), 0, "unlock writes left image intact");
   // program bytes 0..3
   fcmd(8'hA0); wr8(32'hD0000, 8'h20);
   fcmd(8'hA0); wr8(32'hD0001, 8'h01);
   fcmd(8'hA0); wr8(32'hD0002, 8'h00);
   fcmd(8'hA0); wr8(32'hD0003, 8'h00);
   rd32(32'hD0000, v); check(v, 32'h00000120, "programmed dword read back");
-  check(rdw(B16) & 64'hFFFFFFFF, 64'h00000120, "programmed dword in DDR");
+  check(rdw(B16) & 64'hFFFFFFFF, 64'hFFFFFEDF, "programmed dword in DDR (inverted)");
   // program in bank 17 too
   bank = 17; fcmd(8'hA0); wr8(32'hD0010, 8'h42); rd32(32'hD0010, v); check(v, 32'hFFFFFF42, "bank 17 program");
   // sector erase of bank 16 (cached line must not survive)
   bank = 16; rd32(32'hD0000, v);
   fcmd(8'h80); wr8(32'hD5555, 8'hAA); wr8(32'hD2AAA, 8'h55); wr8(32'hD0000, 8'h30);
   rd32(32'hD0000, v); check(v, 32'hFFFFFFFF, "after sector erase (cached line)");
-  bad=0; for (k=0;k<8192;k=k+1) if (rdw(B16+k) !== {64{1'b1}}) bad=bad+1;
+  bad=0; for (k=0;k<8192;k=k+1) if (rdw(B16+k) !== 0) bad=bad+1;
   check(bad, 0, "bank 16 all FF in DDR");
   bank = 17; rd32(32'hD0010, v); check(v, 32'hFFFFFF42, "bank 17 untouched by sector erase");
   // RAM still fine after erase
   rd32(32'h1000, v); check(v & 32'hFF, 32'h5A, "RAM after erase");
-  $display(errors ? "FAIL: %0d errors" : "PASS (%0d DDR writes)", errors ? errors : writes);
+  // NVRAM: blank reads FF, writes land in the save area, not in PC RAM
+  rd32(32'hC8010, v); check(v, 32'hFFFFFFFF, "blank NVRAM reads FF");
+  wr8(32'hC8011, 8'h77); rd32(32'hC8010, v); check(v, 32'hFFFF77FF, "NVRAM byte write/read");
+  check(rdw(NVR + 2) & 64'hFFFFFFFF, 64'h00008800, "NVRAM byte in save area (inverted)");
+  check(memv[(32'hC8010>>3)], 0, "PC RAM at C8010 untouched");
+  check(rdw(HDR), 64'h00000000FFFFFFFF, "no header write before idle timeout");
+  // save request after the idle time: header gets counter 1 and the size
+  @(negedge clk); dut.sav_idle = 27'h7FFFF00; repeat(600) @(posedge clk);
+  check(rdw(HDR) >> 32, 32'h00023FFE, "header size");
+  check(rdw(HDR) & 64'hFFFFFFFF, 1, "header counter");
+  rd32(32'hC8010, v); check(v, 32'hFFFF77FF, "NVRAM after header write");
+  if (errors) $display("FAIL: %0d errors", errors); else $display("PASS (%0d DDR writes)", writes);
   $finish;
 end
 initial begin #200000000 $display("TIMEOUT"); $finish; end
