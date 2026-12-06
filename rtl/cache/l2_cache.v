@@ -188,7 +188,10 @@ always @(posedge CLK) begin
 	endcase
 end
 
-wire ram_rgn = !CPU_ADDR[29:ADDRBITS+2];                                                       // = below 256MB
+// Below 256MB, except the top 8MB: that area holds the VGA framebuffer (248-252MB) and the
+// Megatouch I/O board ROM/flash image (252MB+). The PC is only told about 248MB, but a memory
+// manager probing or clearing high memory must not be able to overwrite these.
+wire ram_rgn = !CPU_ADDR[29:ADDRBITS+2] && !(&CPU_ADDR[ADDRBITS+1:ADDRBITS-3]);
 wire rom_rgn = uma_ram ? (CPU_ADDR[ADDRBITS+1:14] == 'hC) || (CPU_ADDR[ADDRBITS+1:14] == 'hF)  // = 0xC0000-0xCFFFF (VGA-ROM), 0xD0000-0xEFFFF (UMA RAM), 0xF0000-0xFFFFF (BIOS-ROM)
                        : (CPU_ADDR[ADDRBITS+1:16] == 'h3);                                     // = 0xC0000-0xFFFFF (VGA-ROM...BIOS-ROM) (UMA RAM disabled)
 wire vga_rgn = (CPU_ADDR[ADDRBITS+1:15] == 'h5)  && ((CPU_ADDR[14:13] & vga_mask) == vga_cmp); // = 0xA0000-0xBFFFF (VGA: exact region depends on VGA_MODE)
@@ -196,8 +199,9 @@ wire shr_rgn = (CPU_ADDR[ADDRBITS+1:11] == 'h67) && shr_rgn_en;                 
 wire nvr_rgn = (CPU_ADDR[ADDRBITS+1:13] == 'h19);                                              // = 0xC8000-0xCFFFF (Merit I/O card battery-backed RAM, writable)
 wire mrt_rgn = (CPU_ADDR[ADDRBITS+1:14] == 'hD);                                               // = 0xD0000-0xDFFFF (Merit I/O card banked ROM/flash window, read-only)
 
-// Merit ROM/flash image lives in DDR at byte 0xF600000 + bank*64KB (just below the VGA framebuffer at 0xF800000)
-wire [11:0] merit_seg = {7'b1111011, merit_bank};
+// Merit ROM/flash image lives in DDR at byte 0xFC00000 + bank*64KB (above the VGA framebuffer at 0xF800000-0xFBFFFFF,
+// outside the CPU-visible RAM)
+wire [11:0] merit_seg = {7'b1111110, merit_bank};
 
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 

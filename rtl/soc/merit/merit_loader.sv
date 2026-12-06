@@ -6,8 +6,8 @@
 //   0x100000-0x17FFFF  flash image (29F040, 0xFF)   -> DDR banks 16..23
 //   0x180000-0x1800BF  DS1205 key image (192 bytes)  -> key RAM
 //
-// DDR destination: byte 0xF600000 + offset inside ao486's DDR window, i.e.
-// 64-bit word address 0x1EC0000 + offset/8 (matches l2_cache merit_seg).
+// DDR destination: byte 0xFC00000 + offset inside ao486's DDR window, i.e.
+// 64-bit word address 0x1F80000 + offset/8 (matches l2_cache merit_seg).
 //
 // This source file is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published
@@ -38,7 +38,7 @@ module merit_loader
 	output reg  [7:0] key_data
 );
 
-localparam [24:0] DDR_BASE = 25'h1EC0000;
+localparam [24:0] DDR_BASE = 25'h1F80000;
 
 reg        pending   = 0;
 reg  [1:0] key_phase = 0;
