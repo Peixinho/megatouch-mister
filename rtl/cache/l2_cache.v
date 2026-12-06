@@ -82,7 +82,8 @@ localparam [3:0]
 	VGAREAD       = 6,
 	VGAWAIT       = 7,
 	VGABYTECHECK  = 8,
-	VGAWRITE      = 9;
+	VGAWRITE      = 9,
+	ERASE         = 10;
 
 // memory
 wire              [31:0] readdata_cache[0:ASSOCIATIVITY-1];
@@ -115,6 +116,14 @@ reg         ram_we;
 
 reg         shr_rgn_en;
 reg         read_behind;
+
+// AMD 29F040 flash of the Megatouch I/O card (banks 16..23 of the D0000 window)
+reg   [2:0] flash_cyc;
+reg         flash_id;           // autoselect mode: reads return manufacturer/device ID
+reg         flash_armed;        // next write to the flash is program data
+reg         read_id;
+reg  [ADDRBITS:0] erase_base;
+reg  [16:0] erase_cnt, erase_end;
 
 reg         vga_ram;
 reg  [31:0] vga_data;
@@ -203,6 +212,14 @@ wire mrt_rgn = (CPU_ADDR[ADDRBITS+1:14] == 'hD);                                
 // outside the CPU-visible RAM)
 wire [11:0] merit_seg = {7'b1111110, merit_bank};
 
+// flash command decoding: byte lane, data and the low 15 address bits of a CPU write
+wire        fl_bank = merit_bank[4];
+wire  [1:0] fl_lane = CPU_BE[0] ? 2'd0 : CPU_BE[1] ? 2'd1 : CPU_BE[2] ? 2'd2 : 2'd3;
+wire  [7:0] fl_data = CPU_DIN >> {fl_lane, 3'b000};
+wire [14:0] fl_a15  = {CPU_ADDR[12:0], fl_lane};
+wire        fl_unl1 = (fl_data == 8'hAA) && (fl_a15 == 15'h5555);
+wire        fl_unl2 = (fl_data == 8'h55) && (fl_a15 == 15'h2AAA);
+
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 
 always @(posedge CLK) begin
@@ -222,6 +239,9 @@ always @(posedge CLK) begin
 		tags_dirty_in   <= {ASSOCIATIVITY{1'b1}};
 		shr_rgn_en      <= 1'b0;
 		vgabusy         <= 1'b0;
+		flash_cyc       <= 3'd0;
+		flash_id        <= 1'b0;
+		flash_armed     <= 1'b0;
 	end
 	else begin
 		
@@ -262,6 +282,7 @@ always @(posedge CLK) begin
 					if (update_tag_addr == {LINE_BITS{1'b1}}) begin
 						state         <= IDLE;
 						update_tag_we <= 1'b0;
+						vgabusy       <= 1'b0;   // end of a flash erase
 					end
 				end
 
@@ -297,6 +318,7 @@ always @(posedge CLK) begin
 						memory_addr_b <= CPU_ADDR[RAMSIZEBITS:1];
 
 						read_behind   <= ~ram_rgn;
+						read_id       <= mrt_rgn & fl_bank & flash_id;
 						force_fetch   <= shr_rgn | DISABLE;
 						force_next    <= shr_rgn | DISABLE;
 
@@ -317,7 +339,11 @@ always @(posedge CLK) begin
 								read_addr[24:13] <= merit_seg;
 							end
 						end
-						else if (CPU_WE & ((~rom_rgn & ~mrt_rgn) | shr_rgn | nvr_rgn) & ram_rgn) begin
+						else if (CPU_WE & ((~rom_rgn & ~mrt_rgn) | shr_rgn | nvr_rgn | (mrt_rgn & fl_bank & flash_armed)) & ram_rgn) begin
+							if (mrt_rgn) begin                  // flash program: write into the image
+								ram_addr[24:13]  <= merit_seg;
+								read_addr[24:13] <= merit_seg;
+							end
 							if (vga_rgn) begin
 								if(VGA_FB_EN) begin
 									ram_addr[24:13]  <= {6'b111110, VGA_WR_SEG};
@@ -335,6 +361,49 @@ always @(posedge CLK) begin
 								state   <= WRITEONE;
 							end
 						end
+
+						// 29F040 command sequences (writes into banks 16..23 that are not program data)
+						if (CPU_WE & mrt_rgn & fl_bank & ram_rgn) begin
+							flash_armed <= 1'b0;
+							if (~flash_armed) begin
+								if (fl_data == 8'hF0) begin                    // reset / read array
+									flash_cyc <= 3'd0;
+									flash_id  <= 1'b0;
+								end
+								else case (flash_cyc)
+									0: flash_cyc <= fl_unl1 ? 3'd1 : 3'd0;
+									1: flash_cyc <= fl_unl2 ? 3'd2 : 3'd0;
+									2: begin
+										flash_cyc <= 3'd0;
+										if (fl_a15 == 15'h5555) begin
+											if (fl_data == 8'h90) flash_id    <= 1'b1;  // autoselect
+											if (fl_data == 8'hA0) flash_armed <= 1'b1;  // program
+											if (fl_data == 8'h80) flash_cyc   <= 3'd3;  // erase setup
+										end
+									end
+									3: flash_cyc <= fl_unl1 ? 3'd4 : 3'd0;
+									4: flash_cyc <= fl_unl2 ? 3'd5 : 3'd0;
+									5: begin
+										flash_cyc <= 3'd0;
+										if (fl_data == 8'h30) begin                // sector erase: the 64KB bank
+											erase_base <= {merit_seg, 13'd0};
+											erase_end  <= 17'd8192;
+											erase_cnt  <= 17'd0;
+											vgabusy    <= 1'b1;
+											state      <= ERASE;
+										end
+										else if (fl_data == 8'h10 && fl_a15 == 15'h5555) begin  // chip erase
+											erase_base <= {7'b1111110, 5'd16, 13'd0};
+											erase_end  <= 17'd65536;
+											erase_cnt  <= 17'd0;
+											vgabusy    <= 1'b1;
+											state      <= ERASE;
+										end
+									end
+									default: flash_cyc <= 3'd0;
+								endcase
+							end
+						end
 					end
 				end
 			
@@ -350,8 +419,8 @@ always @(posedge CLK) begin
 			
 			READONE:
 				begin
-					vga_ram         <= read_behind;		// use fake vga response for reading behind available ram
-					vga_data_r      <= 32'd0;
+					vga_ram         <= read_behind | read_id;		// use fake vga response for reading behind available ram
+					vga_data_r      <= read_id ? 32'h0000A401 : 32'd0;  // 29F040 autoselect: AMD (01), Am29F040 (A4)
 					state           <= FILLCACHE;
 					ram_rd          <= 1'b1;
 					ram_addr        <= {read_addr[ADDRBITS:LINESIZE_BITS], {LINESIZE_BITS{1'b0}}};
@@ -477,6 +546,25 @@ always @(posedge CLK) begin
 					if (!vga_be[3:1]) begin
 						state   <= IDLE;
 						vgabusy <= 1'b0;
+					end
+				end
+
+			// fill a flash sector (or the whole chip) with 0xFF, then invalidate the cache via START
+			ERASE:
+				if (!DDRAM_BUSY) begin
+					if (erase_cnt == erase_end) begin
+						state           <= START;
+						update_tag_addr <= {LINE_BITS{1'b0}};
+						update_tag_we   <= 1'b1;
+						tags_dirty_in   <= {ASSOCIATIVITY{1'b1}};
+					end
+					else begin
+						ram_addr     <= erase_base + erase_cnt;
+						ram_din      <= {64{1'b1}};
+						ram_be       <= 8'hFF;
+						ram_burstcnt <= 8'h01;
+						ram_we       <= 1'b1;
+						erase_cnt    <= erase_cnt + 1'd1;
 					end
 				end
 
