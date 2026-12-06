@@ -843,50 +843,17 @@ uart uart1
 	.irq               (irq[4])
 );
 
-uart uart2
-(
-	.clk               (clk_sys),
-	.br_clk            (clk_uart2),
-	.reset             (reset),
+// Megatouch: no COM2
+assign uart2_readdata = 8'hFF;
+assign uart2_tx       = 1'b1;
+assign uart2_rts_n    = 1'b1;
+assign uart2_dtr_n    = 1'b1;
+assign irq[3]         = 1'b0;
 
-	.address           (iobus_address[2:0]),
-	.writedata         (iobus_writedata[7:0]),
-	.read              (iobus_read),
-	.write             (iobus_write),
-	.readdata          (uart2_readdata),
-	.cs                (uart2_cs),
-
-	.rx                (uart2_rx),
-	.tx                (uart2_tx),
-	.cts_n             (uart2_cts_n),
-	.dcd_n             (uart2_dcd_n),
-	.dsr_n             (uart2_dsr_n),
-	.rts_n             (uart2_rts_n),
-	.dtr_n             (uart2_dtr_n),
-	.ri_n              (1),
-
-	.irq               (irq[3])
-);
-
-mpu mpu
-(
-	.clk               (clk_sys),
-	.br_clk            (clk_mpu),
-	.reset             (reset),
-
-	.address           (iobus_address[0]),
-	.writedata         (iobus_writedata[7:0]),
-	.read              (iobus_read),
-	.write             (iobus_write),
-	.readdata          (mpu_readdata),
-	.cs                (mpu_cs),
-
-	.rx                (mpu_rx),
-	.tx                (mpu_tx),
-
-	.double_rate       (1),
-	.irq               (irq[9])
-);
+// Megatouch: no MPU-401
+assign mpu_readdata = 8'hFF;
+assign mpu_tx       = 1'b1;
+assign irq[9]       = 1'b0;
 
 vga vga
 (

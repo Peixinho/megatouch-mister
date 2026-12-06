@@ -997,7 +997,17 @@ always @(posedge clk_vid) begin
 	vmax <= vmaxi;
 end
 
-`ifndef MISTER_DEBUG_NOHDMI
+`ifdef MISTER_DISABLE_ADAPTIVE
+	// Megatouch: no low-latency HDMI PLL tuning; the PLL configuration writes pass straight through
+	wire [15:0] lltune;
+	assign cfg_write       = adj_write;
+	assign cfg_address     = adj_address;
+	assign cfg_data        = adj_data;
+	assign adj_waitrequest = cfg_waitrequest;
+	assign led_locked      = 0;
+`elsif MISTER_DEBUG_NOHDMI
+	assign led_locked = 0;
+`else
 	wire [15:0] lltune;
 	pll_hdmi_adj pll_hdmi_adj
 	(
@@ -1016,8 +1026,6 @@ end
 		.o_address(cfg_address),
 		.o_writedata(cfg_data)
 	);
-`else
-	assign led_locked = 0;
 `endif
 
 wire [63:0] pal_data;

@@ -96,9 +96,12 @@ genvar g;
 generate
 	for (g = 0; g < 8; g = g + 1) begin : lanes
 		reg lane[0:191];
+		// single write port (loader byte or protocol bit) so it maps to block RAM
+		wire       we = key_wr | (bw_en && bw_bit == g);
+		wire [7:0] wa = key_wr ? key_addr : bw_addr;
+		wire       wd = key_wr ? key_data[g] : bw_val;
 		always @(posedge clk) begin
-			if (key_wr)                    lane[key_addr] <= key_data[g];
-			else if (bw_en && bw_bit == g) lane[bw_addr]  <= bw_val;
+			if (we) lane[wa] <= wd;
 			rd_byte[g] <= lane[rd_addr];
 		end
 	end

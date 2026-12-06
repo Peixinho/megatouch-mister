@@ -112,41 +112,16 @@ wire  [7:0] data_from_dsp;
 wire [15:0] dsp_value_l, dsp_value_r;
 wire        irq8, irq16;
 
-sound_dsp sound_dsp_inst
-(
-	.clk               (clk),
-	.rst_n             (rst_n),
-
-	.clock_rate        (clk_rate),
-
-	.ce_1us            (ce_1us),
-
-	.irq8              (irq8),
-	.irq16             (irq16),
-
-	//io slave 220h-22Fh
-	.io_address        (address),
-	.io_read           (sb_read),
-	.io_readdata       (data_from_dsp),
-	.io_write          (sb_write),
-	.io_writedata      (writedata),
-
-	//dma
-	.dma_req8          (dma_req8),
-	.dma_req16         (dma_req16),
-	.dma_ack           (dma_ack),
-	.dma_readdata      (dma_readdata),
-	.dma_writedata     (dma_writedata),
-
-	.dma_16_en         (dma_16_en),
-	.sbp               (sbp),
-	.sbp_stereo        (sbp_stereo),
-	.sbp_stereo_ff_rst (sbp_stereo_ff_rst),
-
-	//sample
-	.sample_value_l    (dsp_value_l),
-	.sample_value_r    (dsp_value_r)
-);
+// Megatouch: no Sound Blaster DSP (the game uses the CS4231/WSS codec); the SB mixer
+// registers stay, they set the volume of the codec path.
+assign data_from_dsp = 8'hFF;
+assign dsp_value_l   = 16'd0;
+assign dsp_value_r   = 16'd0;
+assign irq8          = 1'b0;
+assign irq16         = 1'b0;
+assign dma_req8      = 1'b0;
+assign dma_req16     = 1'b0;
+assign dma_writedata = 16'd0;
 
 assign irq    = irq8 | irq16;
 

@@ -2761,28 +2761,17 @@ module execute_fpu (
     // — the SAME timing mux the arith primitives use (see arith_b above).  ST(1)
     // is only on rf_rd_data during S_COMPUTE (src_lat=1 → rd_idx=abs_st1 in
     // S_FETCH_B); using b_lat alone would latch flags from a stale operand.
-    floatx80_scale u_floatx80_scale (
-        .a  (a_lat),
-        .b  ((state == S_COMPUTE) ? rf_rd_data : b_lat),
-        .z  (scale_z),
-        .pe (scale_pe),
-        .ue (scale_ue),
-        .oe (scale_oe),
-        .de (scale_de),
-        .ie (scale_ie)
-    );
+    // Megatouch: FSCALE removed for area (no game module uses it): ST(0) unchanged, no flags
+    assign scale_z = a_lat;
+    assign {scale_pe, scale_ue, scale_oe, scale_de, scale_ie} = 5'd0;
     // PR-2b.5q (iter 131): FXTRACT.  Single operand a = ST(0) (a_lat, stable
     // from S_FETCH_B through S_XTRACT2 — no S_COMPUTE/b_lat timing mux needed,
     // unlike FSCALE).  extract_exp -> ST(0) at S_RETIRE; extract_sig -> the
     // pushed new ST(0) at S_XTRACT2.
-    floatx80_extract u_floatx80_extract (
-        .a     (a_lat),
-        .sig_z (extract_sig),
-        .exp_z (extract_exp),
-        .ze    (extract_ze),
-        .de    (extract_de),
-        .ie    (extract_ie)
-    );
+    // Megatouch: FXTRACT removed for area (no game module uses it)
+    assign extract_sig = a_lat;
+    assign extract_exp = a_lat;
+    assign {extract_ze, extract_de, extract_ie} = 3'd0;
     // PR-2b.5r (iter 135): FPREM/FPREM1.  a = ST(0) (a_lat, latched at S_FETCH_B);
     // b = ST(1).  Same two-source timing mux FSCALE uses: live rf_rd_data DURING
     // S_COMPUTE (when flags_lat latches off the primitive), the registered b_lat
