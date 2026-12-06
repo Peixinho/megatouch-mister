@@ -275,6 +275,7 @@ end
 
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 
+`ifdef MEGATOUCH_TRAP
 // ---- debug trap (written to DDR byte 0xFF80000, outside the PC RAM)
 // word 0: magic 'TRAP' + number of writes seen after the trap, word 1: {cs_base, eip}, word 2: flags,
 // word 3: {data, 2'b0, addr}, words 4..19: last 8 writes before (and including) the trap: {eip}, {flags, addr}
@@ -330,6 +331,13 @@ always @(*) begin
 		default: dbg_word = (dbg_idx[0]) ? {28'd0, dbg_h_inf[(dbg_idx-5'd4)>>1]} : {32'd0, dbg_h_eip[(dbg_idx-5'd4)>>1]};
 	endcase
 end
+`else
+wire dbg_trapped = 1'b0;
+reg  dbg_dumped  = 1'b0;
+reg  [4:0] dbg_idx;
+wire [63:0] dbg_word = 64'd0;
+localparam [24:0] DBG_BASE = 25'h1FF0000;
+`endif
 
 always @(posedge CLK) begin
 	reg [ASSO_BITS:0] i;
