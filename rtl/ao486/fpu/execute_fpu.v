@@ -2856,24 +2856,13 @@ module execute_fpu (
     // only) latches a internally so .a only needs to be valid at that start edge —
     // a_lat is stable from S_FETCH_B so no timing mux is needed (unlike FPREM's .b).
     // rst mirrors the FSM state-clear.
-    floatx80_sqrt u_floatx80_sqrt (
-        .clk   (clk),
-        .rst   (~rst_n | exe_reset | init),
-        .start (sqrt_start),
-        .a     (a_lat),
-        // iter-170 (Slice 3): shared input normalizer (~307 ALUTs saved).  For
-        // sqrt op_a == arith_a == a_lat (reverse_lat=0 for unary), so the shared
-        // u_norm_a_shared cone evaluating op_a is identical to what the deleted
-        // local u_norm_a inside floatx80_sqrt would have produced from a_reg
-        // (which latches a = a_lat).  sqrt latches na_* into its own *_reg on
-        // `start` so it has stable normalized inputs across the ~64-cycle isqrt.
-        .na_sign (norm_a_sign),
-        .na_exp  (norm_a_exp),
-        .na_sig  (norm_a_sig),
-        .z     (sqrt_z),
-        .flags (sqrt_flags),
-        .done  (sqrt_done)
-    );
+    // Megatouch: FSQRT removed for area (no game module uses it). It completes one cycle after
+    // start with the x87 indefinite QNaN and the invalid-operation flag.
+    reg sqrt_done_q;
+    always @(posedge clk) sqrt_done_q <= sqrt_start & ~(~rst_n | exe_reset | init);
+    assign sqrt_z     = 80'hFFFF_C000_0000_0000_0000;
+    assign sqrt_flags = 6'b000001;
+    assign sqrt_done  = sqrt_done_q;
 
     // PR-2b.5a (iter 113): FSTP m80 raw-store outputs.  store_data is the
     // verbatim ST(0) value (a_lat, latched at S_FETCH_B); store_ready holds

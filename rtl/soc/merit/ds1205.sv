@@ -49,7 +49,11 @@ localparam [3:0]
 	S_READ_SCRATCH  = 7,
 	S_GARBLED       = 8;
 
-reg  [7:0] mem[0:191];
+// 192 bytes kept in block RAM as eight 1-bit lanes (one per bit position), so the
+// byte writes from the loader and the single-bit writes of SET_SECURITY need no
+// read-modify-write. The protocol is bit-banged by software (thousands of clocks
+// per bit), so the one-clock read latency of the registered read is invisible.
+reg  [7:0] rd_byte;
 
 reg  [3:0] state;
 reg  [8:0] bitn;
@@ -72,9 +76,33 @@ wire [7:0] ident_addr  = {page, 6'd0} + {5'd0, bitn[5:3]};
 wire [7:0] match_addr  = {page, 6'd0} + 8'd8  + {5'd0, bitn[5:3]};
 wire [7:0] secure_addr = {page, 6'd0} + 8'd16 + {2'd0, bitn[8:3]};
 
-wire ident_bit  = mem[ident_addr][bitn[2:0]];
-wire match_bit  = mem[match_addr][bitn[2:0]];
-wire secure_bit = mem[secure_addr][bitn[2:0]];
+// one read address, chosen by the state the next pin edge will be handled in
+wire [7:0] rd_addr = (state == S_READ_DATA)                               ? secure_addr :
+                     (state == S_WRITE_COMPARE || state == S_WRITE_MATCH) ? match_addr  :
+                                                                            ident_addr;
+reg  [2:0] rd_bit;
+always @(posedge clk) rd_bit <= bitn[2:0];
+wire cur_bit    = rd_byte[rd_bit];
+wire ident_bit  = cur_bit;
+wire match_bit  = cur_bit;
+wire secure_bit = cur_bit;
+
+// writes: whole bytes from the loader, single bits from SET_SECURITY
+reg        bw_en;
+reg  [7:0] bw_addr;
+reg  [2:0] bw_bit;
+reg        bw_val;
+genvar g;
+generate
+	for (g = 0; g < 8; g = g + 1) begin : lanes
+		reg lane[0:191];
+		always @(posedge clk) begin
+			if (key_wr)                    lane[key_addr] <= key_data[g];
+			else if (bw_en && bw_bit == g) lane[bw_addr]  <= bw_val;
+			rd_byte[g] <= lane[rd_addr];
+		end
+	end
+endgenerate
 
 always @(posedge clk) begin
 	reg [23:0] cmd_n;
@@ -82,7 +110,7 @@ always @(posedge clk) begin
 
 	lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
 
-	if (key_wr) mem[key_addr] <= key_data;
+	bw_en <= 1'b0;
 
 	if (reset) begin
 		state <= S_STOP;
@@ -184,7 +212,7 @@ always @(posedge clk) begin
 
 				S_WRITE_IDENT:
 					if (clk_pin) begin
-						if (~key_wr) mem[ident_addr][bitn[2:0]] <= dq_in;
+						bw_en <= 1'b1; bw_addr <= ident_addr; bw_bit <= bitn[2:0]; bw_val <= dq_in;
 						bitn <= bitn + 1'd1;
 						if (bitn == 63) begin
 							bitn  <= 0;
@@ -194,7 +222,7 @@ always @(posedge clk) begin
 
 				S_WRITE_MATCH:
 					if (clk_pin) begin
-						if (~key_wr) mem[match_addr][bitn[2:0]] <= dq_in;
+						bw_en <= 1'b1; bw_addr <= match_addr; bw_bit <= bitn[2:0]; bw_val <= dq_in;
 						bitn <= bitn + 1'd1;
 						if (bitn == 63) begin
 							bitn  <= 0;

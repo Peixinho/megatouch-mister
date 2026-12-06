@@ -57,7 +57,7 @@ module l2_cache #(parameter ADDRBITS = 24)
 // cache settings
 localparam LINES         = 128;
 localparam LINESIZE      = 8;
-localparam ASSOCIATIVITY = 4;	
+localparam ASSOCIATIVITY = 2;   // Megatouch: 2-way to make room for the x87 FPU	
 
 // cache control
 localparam ASSO_BITS     = $clog2(ASSOCIATIVITY);
@@ -690,7 +690,8 @@ always @(posedge CLK) begin
 			DBGWRITE:
 				if (!DDRAM_BUSY) begin
 					if (dbg_idx == 5'd20) begin
-						// freeze: the CPU stays stalled so memory (stack, heap) is kept as it was at the trap
+						state   <= IDLE;
+						vgabusy <= 1'b0;
 					end
 					else begin
 						ram_addr     <= DBG_BASE + dbg_idx;
