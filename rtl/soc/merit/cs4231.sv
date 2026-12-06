@@ -102,7 +102,6 @@ reg [15:0] cnt   = 0;
 reg  [2:0] need  = 0;                  // bytes still to fetch for the current sample
 reg  [2:0] got   = 0;
 reg [31:0] frame = 0;
-reg        play_d = 0;
 
 assign dma_req = play & (need != 0);
 
@@ -111,11 +110,9 @@ always @(posedge clk) begin
 	if(reset) begin
 		for(i = 0; i < 16; i = i + 1) r[i] <= 8'h00;
 		idx <= 0; mce <= 0; trd <= 0; int_flag <= 0;
-		cnt <= 0; need <= 0; got <= 0; play_d <= 0; halted <= 0;
+		cnt <= 0; need <= 0; got <= 0; halted <= 0;
 	end
 	else begin
-		play_d <= play;
-
 		if(io_write) begin
 			case(io_address)
 				0: {mce, trd, idx} <= {io_writedata[6], io_writedata[5], io_writedata[3:0]};

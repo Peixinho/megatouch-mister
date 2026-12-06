@@ -73,7 +73,7 @@ localparam CONF_STR =
 	"P1OMN,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P1O4,VSync,60Hz,Variable;",
 	"P1O8,16/24bit mode,BGR,RGB;",
-	"P1O9,16bit format,1555,565;",
+	"P1O9,16bit format,565,1555;",
 	"P1oS,Low-Res,Native,4x;",
 	"P1oDE,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"P1oN,Border,No,Yes;",
@@ -434,7 +434,7 @@ touch_pointer touch_pointer
 	.touch         (touch_pressed)
 );
 
-microtouch #(.CLK_HZ(60_000_000)) microtouch
+microtouch #(.CLK_HZ(1_843_200)) microtouch   // clk_uart1 = 1.8432 MHz (UART speed <= 115200)
 (
 	.clk   (clk_uart1),
 	.reset (RESET),
@@ -559,7 +559,7 @@ always @(posedge clk_sys) begin
 	fb_stride   <= {vga_stride, 3'b000};
 	fb_height   <= ~status[60] && vga_flags[3] ? vga_height[10:1] : vga_height;
 	fb_fmt[2:0] <= (vga_flags[1:0] == 3) ? 3'b101 : (vga_flags[1:0] == 2) ? 3'b100 : 3'b011; // 011=8bpp 100=16bpp 101=24bpp 110=32bpp
-	fb_fmt[4:3] <= {~status[8],~status[9]};
+	fb_fmt[4:3] <= {~status[8], status[9]}; // Megatouch: 565 by default
 	fb_off      <= vga_off;
 end
 
