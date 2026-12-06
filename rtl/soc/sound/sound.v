@@ -162,24 +162,10 @@ wire opl_cs = (           address[2:1] == 0 && sb_cs)  //220-221,228-229
 wire opl_wr = write && !cms_wr;
 wire opl_rd = read;
 
-opl3 opl
-(
-	.clk(clk_audio),
-	.clk_host(clk),
-	.clk_dac(),
-	.ic_n(rst_n),
-	.cs_n(!opl_cs),
-	.rd_n(!opl_rd),
-	.wr_n(!opl_wr),
-	.address(address[1:0]),
-	.din(writedata),
-	.dout(opl_dout),
-	.sample_valid(),
-	.sample_l(sample_opl_l),
-	.sample_r(sample_opl_r),
-	.led(),
-	.irq_n()
-);
+// Megatouch: no FM synth (the game only ships digital DIG drivers); frees FPGA area for the x87 FPU
+assign opl_dout     = 8'hFF;
+assign sample_opl_l = 16'd0;
+assign sample_opl_r = 16'd0;
 
 //------------------------------------------------------------------------------ c/ms
 
@@ -203,33 +189,8 @@ always @(posedge clk) begin
 	end
 end
 
-wire [7:0] saa1_l,saa1_r;
-saa1099 ssa1
-(
-	.clk_sys(clk),
-	.ce(ce_saa),
-	.rst_n(rst_n & cms_en),
-	.cs_n(~(cms_wr && (address[2:1] == 0))),
-	.a0(address[0]),
-	.wr_n(~write),
-	.din(writedata),
-	.out_l(saa1_l),
-	.out_r(saa1_r)
-);
-
-wire [7:0] saa2_l,saa2_r;
-saa1099 ssa2
-(
-	.clk_sys(clk),
-	.ce(ce_saa),
-	.rst_n(rst_n & cms_en),
-	.cs_n(~(cms_wr && (address[2:1] == 1))),
-	.a0(address[0]),
-	.wr_n(~write),
-	.din(writedata),
-	.out_l(saa2_l),
-	.out_r(saa2_r)
-);
+// Megatouch: no C/MS
+wire [7:0] saa1_l = 8'd0, saa1_r = 8'd0, saa2_l = 8'd0, saa2_r = 8'd0;
 
 wire [8:0] cms_l = {1'b0, saa1_l} + {1'b0, saa2_l};
 wire [8:0] cms_r = {1'b0, saa1_r} + {1'b0, saa2_r};

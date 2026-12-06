@@ -598,39 +598,13 @@ dma dma
 	.dma_7_writedata   (dma_gus_writedata)
 );
 
-floppy floppy
-(
-	.clk               (clk_sys),
-	.rst_n             (~reset),
-
-	.clock_rate        (clock_rate),
-
-	.io_address        (iobus_address[2:0]),
-	.io_writedata      (iobus_writedata[7:0]),
-	.io_read           (iobus_read & floppy0_cs),
-	.io_write          (iobus_write & floppy0_cs),
-	.io_readdata       (floppy0_readdata),
-
-	.fdd0_inserted     (fdd0_inserted),
-
-	.dma_req           (dma_floppy_req),
-	.dma_ack           (dma_floppy_ack),
-	.dma_tc            (dma_floppy_tc),
-	.dma_readdata      (dma_floppy_readdata),
-	.dma_writedata     (dma_floppy_writedata),
-
-	.mgmt_address      (mgmt_address[3:0]),
-	.mgmt_fddn         (mgmt_address[7]),
-	.mgmt_writedata    (mgmt_writedata),
-	.mgmt_readdata     (mgmt_fdd_readdata),
-	.mgmt_write        (mgmt_write & mgmt_fdd_cs),
-	.mgmt_read         (mgmt_read & mgmt_fdd_cs),
-
-	.wp                (floppy_wp),
-
-	.request           (fdd_request),
-	.irq               (irq[6])
-);
+// Megatouch: no floppy controller (frees FPGA area for the x87 FPU)
+assign floppy0_readdata     = 8'hFF;
+assign dma_floppy_req       = 1'b0;
+assign dma_floppy_writedata = 8'd0;
+assign mgmt_fdd_readdata    = 16'd0;
+assign fdd_request          = 2'b00;
+assign irq[6]               = 1'b0;
 
 wire [3:0] ide_address = {iobus_address[9],iobus_address[2:0]};
 
@@ -698,26 +672,8 @@ ide ide1
 	.irq               (ide1_irq)
 );
 
-joystick joystick
-(
-	.clk               (clk_sys),
-	.rst_n             (~reset),
-
-	.clock_rate        (clock_rate),
-
-	.read              (iobus_read & joy_cs),
-	.write             (iobus_write & joy_cs),
-	.readdata          (joystick_readdata),
-
-	.dis               (joystick_dis),
-
-	.dig_1             (joystick_dig_1),
-	.dig_2             (joystick_dig_2),
-	.ana_1             (joystick_ana_1),
-	.ana_2             (joystick_ana_2),
-	.mode              (joystick_mode),
-	.timed             (joystick_timed)
-);
+// Megatouch: no game port
+assign joystick_readdata = 8'hFF;
 
 pit pit
 (
@@ -842,48 +798,14 @@ sound sound
 	.irq_10_en         (sb_irq_10_en)
 );
 
-gus gus
-(
-	.clk               (clk_sys),
-	.reset             (reset),
-
-	.clock_rate        (clock_rate),
-
-	.io_address8       (iobus_address[8]),
-	.io_address        (iobus_address[3:0]),
-	.writedata         (iobus_writedata[7:0]),
-	.read              (iobus_read),
-	.write             (iobus_write),
-	.readdata          (gus_readdata),
-	.gus_cs            (gus_cs),
-	.fm_cs             (fm_cs),
-	.io_wait           (gus_wait),
-
-	.dma_req           (dma_gus_req),
-	.dma_ack           (dma_gus_ack),
-	.dma_tc            (dma_gus_tc),
-	.dma_readdata      (dma_gus_readdata),
-	.dma_writedata     (dma_gus_writedata),
-
-	.audio_l           (sample_gus_l),
-	.audio_r           (sample_gus_r),
-
-	.irq               (gus_irq),
-
-	.pll_locked        (pll_locked),
-	.SDRAM_DQ          (SDRAM_DQ),
-	.SDRAM_A           (SDRAM_A),
-	.SDRAM_DQML        (SDRAM_DQML),
-	.SDRAM_DQMH        (SDRAM_DQMH),
-	.SDRAM_BA          (SDRAM_BA),
-	.SDRAM_nCS         (SDRAM_nCS),
-	.SDRAM_nWE         (SDRAM_nWE),
-	.SDRAM_nRAS        (SDRAM_nRAS),
-	.SDRAM_nCAS        (SDRAM_nCAS),
-	.SDRAM_CLK         (SDRAM_CLK),
-	.SDRAM_CKE         (SDRAM_CKE)
-
-);
+// Megatouch: no Gravis Ultrasound
+assign gus_readdata      = 8'hFF;
+assign gus_wait          = 1'b0;
+assign dma_gus_req       = 1'b0;
+assign dma_gus_writedata = 16'd0;
+assign sample_gus_l      = 16'd0;
+assign sample_gus_r      = 16'd0;
+assign gus_irq           = 1'b0;
 
 // GUS uses IRQ5 if SB doesn't occupy it, otherwise IRQ7
 // Sound Blaster DSP output plus the CS4231 codec, saturated

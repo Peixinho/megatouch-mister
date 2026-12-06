@@ -254,7 +254,15 @@ module write(
     //pipeline wr
     output              wr_busy,
     input               exe_ready,
-    
+
+    // iter-249: FPU-stage busy from execute (fpu_busy || frstor_busy).  Gates
+    // wr_interrupt_possible_prepare so an external interrupt is not taken while
+    // a younger x87 op is mid-FSM in execute — taking it would flush that op
+    // after a partial, non-rolled-back FPU-state mutation and corrupt the x87
+    // stack (the Quake "Bad surface extents" failure class, reproduced in the
+    // cpu/ TB by quake_fe7410_irq.lua).
+    input               exe_fpu_busy,
+
     input       [39:0]  exe_decoder,
     input       [31:0]  exe_eip_final,
     input               exe_operand_32bit,
@@ -279,7 +287,29 @@ module write(
     input       [31:0]  exe_result2,
     input       [31:0]  exe_result_push,
     input       [4:0]   exe_result_signals,
-    
+
+    // PR-2b.4l (iter 103): FCOMI eflags lane from execute.
+    input       [2:0]   exe_fpu_eflags_value,
+    input               exe_fpu_eflags_we,
+
+    // PR-2b.5a (iter 113): FSTP m80fp raw-store lane from execute.  Direct
+    // (combinational, no w_load latch) — exe_fpu_store_ready is a LEVEL held
+    // high S_COMPUTE..S_POP, exe_fpu_store_data is ST(0)'s verbatim 80-bit
+    // value.  Latched locally into wr_fpu_store_data on first observation.
+    input       [79:0]  exe_fpu_store_data,
+    input               exe_fpu_store_ready,
+
+    // PR-2c.ENV (iter 211): FNSTENV env-image (CW/SW/TW packed, zeros above).
+    // Latched on w_load (valid the instant the op enters write), so the env
+    // store doesn't depend on the FSTP store_ready window / execute_fpu FSM.
+    input       [79:0]  exe_fpu_env_data,
+
+    // PR-2c.ENV (iter 214): FNSAVE 80-byte ST area.  exe_fpu_st_regs packs the
+    // 8 physical regfile slots {r7..r0} (combinational, stable for the whole
+    // store); exe_fpu_save_top is the PRE-init TOP, latched here on w_load.
+    input       [639:0] exe_fpu_st_regs,
+    input       [2:0]   exe_fpu_save_top,
+
     input       [3:0]   exe_arith_index,
     
     input               exe_arith_sub_carry,
@@ -330,6 +360,41 @@ reg [31:0]  result;
 reg [31:0]  result2;
 reg [4:0]   result_signals;
 reg [31:0]  result_push;
+
+// PR-2b.4l (iter 103): latched FCOMI eflags writeback payload, sampled on
+// w_load from execute.v's exe_fpu_eflags_value / exe_fpu_eflags_we (which
+// pulse for one cycle in S_RETIRE when the FPU committed the compare).
+reg [2:0]   wr_fpu_eflags_value;
+reg         wr_fpu_eflags_we;
+
+// PR-2b.5a (iter 113): FSTP m80fp 3-step write-stage FSM state.
+//   wr_fpu_store_data : the latched 80-bit floatx80 payload.
+//   fpu_store_latched : payload captured (gates the first write so step-0
+//                       can't fire with stale data before the FPU FSM ran).
+//   fpu_store_step    : 0/1/2 — selects {addr+0,4B,[31:0]} / {addr+4,4B,
+//                       [63:32]} / {addr+8,2B,[79:64]}.  Advances on each
+//                       logical write_done.
+//   fpu_store_complete: set when step-2's write_done lands; drops write_do
+//                       so the 1-cycle wr_ready overlap can't issue a 4th.
+reg [79:0]  wr_fpu_store_data;
+reg         fpu_store_latched;
+reg [1:0]   fpu_store_step;
+reg         fpu_store_complete;
+
+// PR-2c.ENV (iter 211): FNSTENV 14-byte env image, latched on w_load (so it is
+// valid for the whole multi-step write without the store_ready latch handshake).
+reg [79:0]  wr_fpu_env_data;
+
+// PR-2c.ENV (iter 214): FNSAVE 94-byte store extends the env phase (fpu_store_step
+// 0..3) with an ST phase: 8 regs × 3 sub-words (4/4/2 bytes, the m80 layout).
+//   sv_in_st : 0 = env phase, 1 = ST phase
+//   sv_st    : ST index 0..7 (physical reg = (wr_fpu_top + sv_st) & 7)
+//   sv_sub   : sub-word 0/1/2 within the current 10-byte ST record
+//   wr_fpu_top : PRE-init TOP latched on w_load (FNSAVE re-inits → SW.TOP=0)
+reg         sv_in_st;
+reg [2:0]   sv_st;
+reg [1:0]   sv_sub;
+reg [2:0]   wr_fpu_top;
 
 reg [3:0]   wr_arith_index;
 reg [31:0]  wr_src;
@@ -557,7 +622,10 @@ assign wr_interrupt_possible_prepare =
     interrupt_do &&
     wr_ready && (~(wr_not_finished) || wr_hlt_in_progress || wr_string_in_progress) &&
     ~(wr_debug_prepare) &&
-    ~(wr_inhibit_interrupts_and_debug) && ~(wr_inhibit_interrupts) && iflag_to_reg;
+    ~(wr_inhibit_interrupts_and_debug) && ~(wr_inhibit_interrupts) && iflag_to_reg &&
+    // iter-249: defer the interrupt until any in-flight FPU op in execute drains,
+    // so the pipeline flush can't abort it mid-FSM and corrupt the x87 stack.
+    ~(exe_fpu_busy);
 
 assign wr_clear_rflag = wr_finished && wr_eip <= cs_limit && ~(exc_init) && ~(wr_debug_prepare) && ~(wr_interrupt_possible_prepare);
     
@@ -606,11 +674,17 @@ always @(posedge clk) begin if(rst_n == 1'b0) wr_dst_is_eax           <= `FALSE;
 always @(posedge clk) begin if(rst_n == 1'b0) wr_dst_is_edx_eax       <= `FALSE;    else if(w_load) wr_dst_is_edx_eax       <= exe_dst_is_edx_eax;       end
 always @(posedge clk) begin if(rst_n == 1'b0) wr_dst_is_implicit_reg  <= `FALSE;    else if(w_load) wr_dst_is_implicit_reg  <= exe_dst_is_implicit_reg;  end
 always @(posedge clk) begin if(rst_n == 1'b0) wr_linear               <= 32'd0;     else if(w_load) wr_linear               <= exe_linear;               end
+always @(posedge clk) begin if(rst_n == 1'b0) wr_fpu_env_data         <= 80'd0;    else if(w_load) wr_fpu_env_data         <= exe_fpu_env_data;         end  // PR-2c.ENV iter 211
+always @(posedge clk) begin if(rst_n == 1'b0) wr_fpu_top              <= 3'd0;     else if(w_load) wr_fpu_top              <= exe_fpu_save_top;         end  // PR-2c.ENV iter 214 (pre-init TOP)
 
 always @(posedge clk) begin if(rst_n == 1'b0) result                  <= 32'd0;     else if(w_load) result                  <= exe_result;               end
 always @(posedge clk) begin if(rst_n == 1'b0) result2                 <= 32'd0;     else if(w_load) result2                 <= exe_result2;              end
 always @(posedge clk) begin if(rst_n == 1'b0) result_push             <= 32'd0;     else if(w_load) result_push             <= exe_result_push;          end
 always @(posedge clk) begin if(rst_n == 1'b0) result_signals          <= 5'd0;      else if(w_load) result_signals          <= exe_result_signals;       end
+
+// PR-2b.4l (iter 103): FCOMI eflags latch — same w_load pattern.
+always @(posedge clk) begin if(rst_n == 1'b0) wr_fpu_eflags_value     <= 3'd0;      else if(w_load) wr_fpu_eflags_value     <= exe_fpu_eflags_value;     end
+always @(posedge clk) begin if(rst_n == 1'b0) wr_fpu_eflags_we        <= 1'b0;      else if(w_load) wr_fpu_eflags_we        <= exe_fpu_eflags_we;        end
 
 always @(posedge clk) begin if(rst_n == 1'b0) wr_arith_index          <= 4'd0;      else if(w_load) wr_arith_index          <= exe_arith_index;          end
 always @(posedge clk) begin if(rst_n == 1'b0) wr_src                  <= 32'd0;     else if(w_load) wr_src                  <= src_final;                end
@@ -685,7 +759,116 @@ assign write_lock = wr_prefix_group_1_lock;
 
 assign write_rmw = write_rmw_virtual || write_rmw_system_dword;
 
+//------------------------------------------------------------------------------
+// PR-2b.5a (iter 113): FSTP m80fp 3-transaction raw store.
+//
+// The write datapath caps at write_data[31:0] / write_length<=4 per logical
+// write (memory_write.v auto-splits a <=4-byte write across a 16-byte line,
+// but the payload is still 32-bit).  A floatx80 is 10 bytes, so we issue 3
+// writes: 4B mantissa[31:0] @ +0, 4B mantissa[63:32] @ +4, 2B {sign,exp} @ +8.
+//
+// The op enters the write stage at op-entry (before the FPU FSM produces
+// a_lat — the iter-103/104 FCOMI timing trap), so the payload CANNOT ride the
+// w_load-latched wr_* path.  Instead the FSM (running in parallel in the
+// execute stage) raises exe_fpu_store_ready once a_lat is valid; we latch it
+// here and run the 3-step write FSM.  The autogen `wr_waiting` arm
+// (cond_279 && cond_1, cond_1 = wr_dst_is_memory && ~write_for_wr_ready) holds
+// the op in the write stage across all 3 writes — we report ready only when
+// step-2 completes, which is always AFTER a_lat was captured.
+// PR-2b.5z (iter 152): FBSTP m80 (packed-BCD store) writes the identical 10-byte
+// (4+4+2) payload via this same 3-step FSM — execute_fpu packs the BCD bytes (or
+// the packed-BCD indefinite) onto exe_fpu_store_data, so the write stage is width-
+// identical to FSTP m80.  Broaden is_fstp_m80_op to set max_step=2 + the 2-byte tail.
+wire is_fstp_m80_op = (wr_cmd == `CMD_fpu_store_mem) && ((wr_cmdex == `CMDEX_FSTP_M80) || (wr_cmdex == `CMDEX_FBSTP));
+// PR-2b.5c (iter 116): width-aware generalization.  is_fp_store_op = any
+// CMD_fpu_store_mem op; the per-op write-step count differs by width:
+//   m80 = 3 writes (4+4+2 B, steps 0..2);  m32 = 1 write (4 B, step 0);
+//   m64 (115b, future) = 2 writes (4+4 B, steps 0..1).
+// fpu_store_max_step is the last step index; only m80's last step is 2 bytes.
+wire is_fp_store_op = (wr_cmd == `CMD_fpu_store_mem);
+// PR-2b.5d (iter 117): FSTP m64fp = 2 writes (4B frac[31:0]@+0, 4B
+// {sign,exp,frac[51:32]}@+4, steps 0..1 — both 4 bytes, no 2-byte tail).
+wire is_fstp_m64_op = is_fp_store_op && (wr_cmdex == `CMDEX_FSTP_M64);
+// PR-2b.5e (iter 118): FST m64 (no-pop) is the same 2-write width as FSTP m64;
+// FST m32 (CMDEX_FST_M32) falls through to the default 1-write m32 path.
+wire is_fst_m64_op  = is_fp_store_op && (wr_cmdex == `CMDEX_FST_M64);
+// PR-2b.5w (iter 141): FISTP m64 (8-byte int) = 2 writes like FSTP/FST m64.
+// FIST/FISTP m16 (2-byte int) = 1 write, but a 2-byte one (write_length below).
+wire is_fistp_m64_op = is_fp_store_op && (wr_cmdex == `CMDEX_FISTP_M64);
+wire is_fist_m16_op  = is_fp_store_op && ((wr_cmdex == `CMDEX_FIST_M16) ||
+                                          (wr_cmdex == `CMDEX_FISTP_M16));
+// PR-2c.ENV (iter 211): FNSTENV (D9 /6) — 14-byte real-mode env image = 4
+// writes (dword +0={SW,CW}, dword +4={16'd0,TW}, dword +8=0, word +12=0).
+// Sources wr_fpu_env_data (latched on w_load), NOT wr_fpu_store_data, so it
+// does not need exe_fpu_store_ready / fpu_store_latched.
+// iter-213: env-only FNSAVE (DD /6) reuses the identical 14-byte env store as
+// FNSTENV; only the retire side differs (FNSAVE re-inits the FPU — handled in
+// execute.v).  The 80-byte ST area is a documented later correctness slice.
+wire is_envstore_op  = is_fp_store_op && ((wr_cmdex == `CMDEX_FNSTENV_M14) || (wr_cmdex == `CMDEX_FNSAVE_M94));
+// PR-2c.ENV (iter 214): FNSAVE = the 14-byte env (env phase, fpu_store_step 0..3,
+// identical to FNSTENV) FOLLOWED BY the 80-byte ST area (ST phase: 8 regs × 3
+// sub-words at +14, +24, ... +84).  is_fnsave94_op gates the ST-phase extension.
+wire is_fnsave94_op  = is_fp_store_op && (wr_cmdex == `CMDEX_FNSAVE_M94);
+wire [1:0] fpu_store_max_step = is_envstore_op ? 2'd3 :                                             // env: 4 writes (steps 0..3)
+                                is_fstp_m80_op ? 2'd2 :
+                                (is_fstp_m64_op || is_fst_m64_op || is_fistp_m64_op) ? 2'd1 : 2'd0;  // m80=3 / m64=2 / m32,m16=1 writes
+wire fstp_raw_done  = write_done && ~(write_page_fault) && ~(write_ac_fault);
+
+// ST-phase helpers.  ST(i) = physical slot (wr_fpu_top + sv_st) & 7 (3-bit add
+// wraps mod 8).  Each 10-byte record = streg[31:0] / streg[63:32] / streg[79:64].
+wire [2:0]  sv_phys   = wr_fpu_top + sv_st;
+wire [79:0] sv_streg  = exe_fpu_st_regs[sv_phys*80 +: 80];
+wire [7:0]  sv_off    = 8'd14 + sv_st * 8'd10 +
+                        ((sv_sub == 2'd0)? 8'd0 : (sv_sub == 2'd1)? 8'd4 : 8'd8);
+wire        fnsave_last = is_fnsave94_op && sv_in_st && (sv_st == 3'd7) && (sv_sub == 2'd2);
+
+always @(posedge clk) begin
+    if(rst_n == 1'b0) begin
+        wr_fpu_store_data  <= 80'd0;
+        fpu_store_latched  <= 1'b0;
+        fpu_store_step     <= 2'd0;
+        fpu_store_complete <= 1'b0;
+        sv_in_st           <= 1'b0;
+        sv_st              <= 3'd0;
+        sv_sub             <= 2'd0;
+    end else if(wr_reset || w_load) begin
+        // Fresh per-op state.  w_load fires only when a NEW op enters the
+        // write stage (during the FSTP hold, exe_ready=0 so w_load stays 0).
+        fpu_store_latched  <= 1'b0;
+        fpu_store_step     <= 2'd0;
+        fpu_store_complete <= 1'b0;
+        sv_in_st           <= 1'b0;
+        sv_st              <= 3'd0;
+        sv_sub             <= 2'd0;
+    end else if(is_fp_store_op) begin
+        if(exe_fpu_store_ready && ~fpu_store_latched) begin
+            wr_fpu_store_data <= exe_fpu_store_data;
+            fpu_store_latched <= 1'b1;
+        end
+        if(is_fnsave94_op) begin
+            // PR-2c.ENV (iter 214): env phase (steps 0..3) then ST phase.
+            if(fstp_raw_done) begin
+                if(~sv_in_st) begin
+                    if(fpu_store_step != 2'd3) fpu_store_step <= fpu_store_step + 2'd1;
+                    else begin sv_in_st <= 1'b1; sv_st <= 3'd0; sv_sub <= 2'd0; end  // env done → ST(0)
+                end else begin
+                    if(sv_sub != 2'd2)        sv_sub <= sv_sub + 2'd1;               // next sub-word
+                    else if(sv_st != 3'd7) begin sv_sub <= 2'd0; sv_st <= sv_st + 3'd1; end  // next ST reg
+                    else                      fpu_store_complete <= 1'b1;            // ST(7) sub-2 = last
+                end
+            end
+        end else begin
+            if(fstp_raw_done && fpu_store_step != fpu_store_max_step)
+                fpu_store_step <= fpu_store_step + 2'd1;
+            if(fstp_raw_done && fpu_store_step == fpu_store_max_step)
+                fpu_store_complete <= 1'b1;
+        end
+    end
+end
+
 assign write_address =
+    (is_fnsave94_op && sv_in_st)?               (wr_linear + { 24'd0, sv_off }) :                // +14..+92 ST area
+    (is_fp_store_op)?                           (wr_linear + { 28'd0, fpu_store_step, 2'd0 }) :  // +0 / +4 / +8
     (write_string_es_virtual)?                  wr_string_es_linear :
     (write_stack_virtual)?                      wr_push_linear :
     (write_new_stack_virtual)?                  wr_new_push_linear :
@@ -695,6 +878,15 @@ assign write_address =
                                                 wr_linear; //used by write_rmw_system_dword
 
 assign write_data =
+    (is_fnsave94_op && sv_in_st)? ( (sv_sub == 2'd0)? sv_streg[31:0]        :  // ST mantissa[31:0]
+                                    (sv_sub == 2'd1)? sv_streg[63:32]       :  // ST mantissa[63:32]
+                                                      { 16'd0, sv_streg[79:64] } ) :  // ST sign+exp (word)
+    (is_envstore_op)?  ( (fpu_store_step == 2'd0)? wr_fpu_env_data[31:0]   :  // {SW,CW}
+                         (fpu_store_step == 2'd1)? wr_fpu_env_data[63:32]  :  // {16'd0,TW}
+                                                   32'd0 ) :                  // +8 dword / +12 word = 0
+    (is_fp_store_op)?  ( (fpu_store_step == 2'd0)? wr_fpu_store_data[31:0]  :
+                         (fpu_store_step == 2'd1)? wr_fpu_store_data[63:32] :
+                                                   { 16'd0, wr_fpu_store_data[79:64] } ) :
     (write_stack_virtual || write_string_es_virtual || write_new_stack_virtual)?    result_push :
     (write_system_touch)?                                                           { 24'd0, glob_descriptor[47:41], 1'b1 } :
     (write_system_busy_tss)?                                                        glob_descriptor[63:32] | 32'h00000200 :
@@ -702,6 +894,13 @@ assign write_data =
                                                                                     result;
 
 assign write_length =
+    (is_fnsave94_op && sv_in_st)? ( (sv_sub == 2'd2)?                         3'd2 :  // ST: sign+exp word
+                                                                             3'd4 ) :  // ST: mantissa dwords
+    (is_envstore_op)?           ( (fpu_store_step == 2'd3)?                   3'd2 :  // env: +12 word
+                                                                             3'd4 ) :  // env: +0/+4/+8 dwords
+    (is_fp_store_op)?           ( (is_fstp_m80_op && fpu_store_step == 2'd2)? 3'd2 :  // m80: 4/4/2
+                                  (is_fist_m16_op)?                          3'd2 :  // m16: 2 (word)
+                                                                             3'd4 ) :  // m32/m64: 4 per step
     (write_stack_virtual || write_new_stack_virtual)?   wr_push_length :
     (write_system_touch)?       3'd1 :
     (write_system_busy_tss)?    3'd4 :
@@ -714,12 +913,18 @@ assign write_length =
     wr_operand_16bit?           3'd2 :
                                 3'd4;
 
+// FP-store ops mask the autogen write_virtual contribution (which would fire at
+// op-entry, before the payload is latched) and substitute a gated term that
+// only issues once the data is captured and the per-width writes aren't complete.
 assign write_do = ~(wr_reset) && ~(write_page_fault) && ~(write_ac_fault) &&
-    (write_rmw_virtual || write_virtual || write_stack_virtual || write_new_stack_virtual ||
-     write_string_es_virtual || memory_write_system);
+    (write_rmw_virtual || (write_virtual && ~is_fp_store_op) || write_stack_virtual || write_new_stack_virtual ||
+     write_string_es_virtual || memory_write_system ||
+     (is_fp_store_op && (fpu_store_latched || is_envstore_op) && ~fpu_store_complete));  // PR-2c.ENV: env data is w_load-latched, no store_ready handshake
 
 
-assign write_for_wr_ready = write_done && ~(write_page_fault) && ~(write_ac_fault);
+assign write_for_wr_ready = (is_fnsave94_op)? (fstp_raw_done && fnsave_last)
+                          : (is_fp_store_op)? (fstp_raw_done && fpu_store_step == fpu_store_max_step)
+                                            : (write_done && ~(write_page_fault) && ~(write_ac_fault));
 
 //------------------------------------------------------------------------------ write io
 
@@ -814,6 +1019,10 @@ write_commands write_commands_inst(
     
     .result                        (result),                        //input [31:0]
     .result2                       (result2),                       //input [31:0]
+
+    // PR-2b.4l (iter 103): FCOMI eflags writeback inputs.
+    .wr_fpu_eflags_value           (wr_fpu_eflags_value),           //input [2:0]
+    .wr_fpu_eflags_we              (wr_fpu_eflags_we),              //input
 
     .wr_src                        (wr_src),                        //input [31:0]
     .wr_dst                        (wr_dst),                        //input [31:0]
@@ -1289,6 +1498,12 @@ write_register write_register_inst(
     .pflag_to_reg                  (pflag_to_reg),                  //input
     .aflag_to_reg                  (aflag_to_reg),                  //input
     .zflag_to_reg                  (zflag_to_reg),                  //input
+
+    // PR-2b.4l (iter 104): FCOMI eflags override — direct combinational
+    // pass-through of the FPU's S_RETIRE pulse, bypassing wr_* latches
+    // because w_load fires 4-6 cycles BEFORE the pulse for FCMP ops.
+    .fpu_eflags_we_direct          (exe_fpu_eflags_we),             //input
+    .fpu_eflags_value_direct       (exe_fpu_eflags_value),          //input [2:0]
     .sflag_to_reg                  (sflag_to_reg),                  //input
     .oflag_to_reg                  (oflag_to_reg),                  //input
     .tflag_to_reg                  (tflag_to_reg),                  //input

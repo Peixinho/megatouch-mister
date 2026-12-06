@@ -212,7 +212,16 @@ module read(
     output      [3:0]   rd_debug_read,
     output      [31:0]  src_wire,
     output      [31:0]  dst_wire,
-    output      [31:0]  rd_address_effective
+    output      [31:0]  rd_address_effective,
+
+    // PR-2b.5g (iter 124): FLD m80fp high 16 bits ({sign,exp}) captured by the
+    // read.v 2-beat FSM at beat 0 (word @ addr+8).  The low 64 bits ride the
+    // existing read_data/rd_read_data lane at e_load (beat 1 = qword @ addr+0).
+    output      [15:0]  rd_fpu_mem_data_hi,
+
+    // PR-2c.ENV (iter 215): FRSTOR 8×ST(0..7) image-order data (80 b each),
+    // accumulated by the 94-byte multi-beat read FSM and latched in execute.v.
+    output      [639:0] rd_fpu_st_regs
 );
 
 //------------------------------------------------------------------------------
@@ -351,6 +360,9 @@ wire read_rmw_system_dword;
 
 wire read_length_word;
 wire read_length_dword;
+// PR-2b.4k iter 79: 8-byte user-mode fetch lane for FPU mem-form m64 ops.
+// See autogen/read_commands.v and pipeline/read_commands.v comment blocks.
+wire read_length_qword;
 
 wire rd_src_is_memory;
 wire rd_src_is_io;
@@ -520,6 +532,7 @@ assign rd_io_ready = rd_one_io_read || io_read_done;
 
 wire rd_seg_gp_fault_init;
 wire rd_seg_ss_fault_init;
+wire rd_seg_ready;          // iter 166: +1-delayed EA-ready out of the pipelined seg cone
 
 always @(posedge clk) begin
     if(rst_n == 1'b0)               rd_seg_gp_fault <= `FALSE;
@@ -543,12 +556,109 @@ assign read_rmw  = read_rmw_virtual || read_rmw_system_dword;
 assign read_lock = rd_prefix_group_1_lock;
 
 
+// PR-2b.5g (iter 124): FLD m80fp 2-beat read FSM.  A floatx80 is 10 bytes but
+// the read DATA bus is 64-bit end-to-end, so we issue 2 beats and reassemble:
+//   step 0: word  (2 B) @ addr+8 -> {sign,exp} high16, latched in fld_m80_hi
+//            and exported via rd_fpu_mem_data_hi.
+//   step 1: qword (8 B) @ addr+0 -> mantissa[63:0] low64.  This is the LAST
+//            beat, so its data rides the existing read_data -> rd_read_data ->
+//            exe_fpu_mem_data lane (latched on e_load=rd_ready) — no new 64-bit
+//            wire needed.  execute_fpu reassembles {hi16, lo64} into ST(0).
+// Mirrors write.v's FSTP m80 step FSM.  The autogen cond_281 rd_waiting arm
+// (cond_3 && ~cond_9 && cond_5) holds the op until read_for_rd_ready, which we
+// override below to fire only after step 1.  read_address/read_length/read_do/
+// read_for_rd_ready are all conditioned on is_fld_m80_op so the normal single-
+// beat read path is byte-for-byte unchanged for every other op.
+// PR-2b.5z (iter 152): FBLD m80 (packed-BCD load) reads the identical raw 80-bit
+// (10-byte) memory operand, so it shares this 2-beat FSM verbatim — the BCD->int
+// ->floatx80 conversion happens later in execute_fpu, not here.
+wire is_fld_m80_op = (rd_cmd == `CMD_fpu_load_mem) && ((rd_cmdex == `CMDEX_FLD_M80) || (rd_cmdex == `CMDEX_FBLD));
+wire fld_m80_beat_done = read_done && ~(read_page_fault) && ~(read_ac_fault);
+reg        fld_m80_step;      // 0 = word@+8 (hi16) ; 1 = qword@+0 (lo64)
+reg [15:0] fld_m80_hi;        // {sign,exp} captured at step 0
+reg        fld_m80_complete;  // both beats done — drops read_do
+
+always @(posedge clk) begin
+    if(rst_n == 1'b0) begin
+        fld_m80_step     <= 1'b0;
+        fld_m80_hi       <= 16'd0;
+        fld_m80_complete <= 1'b0;
+    end
+    // Fresh per-op state: rd_ready ends the op (also clears the fetch-buffer
+    // leak hazard — see [[pipeline-fetch-buffer-leak-memory-read-avalon]]);
+    // rd_reset flushes.
+    else if(rd_ready || rd_reset) begin
+        fld_m80_step     <= 1'b0;
+        fld_m80_hi       <= 16'd0;
+        fld_m80_complete <= 1'b0;
+    end
+    else if(is_fld_m80_op && fld_m80_beat_done) begin
+        if(fld_m80_step == 1'b0) begin
+            fld_m80_hi   <= read_data[15:0];   // beat 0: {sign,exp}
+            fld_m80_step <= 1'b1;
+        end
+        else begin
+            fld_m80_complete <= 1'b1;          // beat 1 done — qword rides read_data
+        end
+    end
+end
+
+assign rd_fpu_mem_data_hi = fld_m80_hi;
+
+// PR-2c.ENV (iter 215): FRSTOR (DD /4) 94-byte multi-beat read FSM.  Extends the
+// FLD-m80 2-beat pattern to the full save image: 8 ST records (10 B each) THEN
+// the 14-byte env's leading qword.  The ST records are fetched first (steps
+// 0..15: per record a word @+8 = {sign,exp} then a qword @+0 = mantissa[63:0],
+// mirroring m80) and accumulated into frstor_st_flat (image order ST(0)..ST(7),
+// 80 b each).  The ENV qword is the LAST beat (step 16, @base+0) so it rides the
+// existing read_data -> exe_fpu_mem_data lane and FRSTOR's env apply
+// (fpu_envload_retires: CW/SW/TW) is byte-identical to the env-only path — no
+// change to the env-apply side.  All arms are gated on is_frstor_op so every
+// other load (including FLDENV's single-beat cond_286 path) is untouched.
+wire        is_frstor_op   = (rd_cmd == `CMD_fpu_load_mem) && (rd_cmdex == `CMDEX_FRSTOR_M94);
+wire        frstor_beat_done = read_done && ~(read_page_fault) && ~(read_ac_fault);
+reg  [4:0]  frstor_step;       // 0..15 = ST area (i=step[4:1], sub=step[0]); 16 = env qword (last)
+reg  [639:0] frstor_st_flat;   // {ST7..ST0}, 80 b each, image order
+reg         frstor_complete;   // env beat done — drops read_do
+wire        fr_is_env = (frstor_step == 5'd16);
+wire [2:0]  fr_i      = frstor_step[4:1];   // ST index 0..7
+wire        fr_sub    = frstor_step[0];     // 0 = word @+8 ({sign,exp}); 1 = qword @+0 (mantissa)
+wire [31:0] fr_st_off = 32'd14 + fr_i * 32'd10 + (fr_sub ? 32'd0 : 32'd8);
+
+always @(posedge clk) begin
+    if(rst_n == 1'b0) begin
+        frstor_step     <= 5'd0;
+        frstor_st_flat  <= 640'd0;
+        frstor_complete <= 1'b0;
+    end
+    else if(rd_ready || rd_reset) begin
+        frstor_step     <= 5'd0;
+        frstor_st_flat  <= 640'd0;
+        frstor_complete <= 1'b0;
+    end
+    else if(is_frstor_op && frstor_beat_done) begin
+        if(fr_is_env) begin
+            frstor_complete <= 1'b1;                                  // env qword (last) — rides read_data
+        end else begin
+            if(~fr_sub) frstor_st_flat[fr_i*80 + 64 +: 16] <= read_data[15:0];   // {sign,exp}
+            else        frstor_st_flat[fr_i*80      +: 64] <= read_data[63:0];   // mantissa[63:0]
+            frstor_step <= frstor_step + 5'd1;
+        end
+    end
+end
+
+assign rd_fpu_st_regs = frstor_st_flat;
+
 assign read_address =
+    (is_frstor_op)?                         (rd_seg_linear + (fr_is_env ? 32'd0 : fr_st_off)) :       // ST records then env qword
+    (is_fld_m80_op)?                        (rd_seg_linear + (fld_m80_step == 1'b0 ? 32'd8 : 32'd0)) :  // beat0 @+8, beat1 @+0
     (read_rmw_virtual || read_virtual)?     rd_seg_linear :
     (read_system_descriptor)?               rd_descriptor_offset :
                                             rd_system_linear; //used by read_rmw_system_dword, read_system_dword,read_system_word,read_system_qword
 
 assign read_length =
+    (is_frstor_op)?            (fr_is_env ? 4'd8 : (fr_sub ? 4'd8 : 4'd2)) :  // ST: word@+8 / qword@+0 ; env qword
+    (is_fld_m80_op)?            (fld_m80_step == 1'b0 ? 4'd2 : 4'd8) :  // beat0 word, beat1 qword
     read_system_word?           4'd2 :
     read_system_dword?          4'd4 :
     read_system_qword?          4'd8 :
@@ -557,6 +667,11 @@ assign read_length =
     rd_is_8bit?                 4'd1 :
     read_length_word?           4'd2 :
     read_length_dword?          4'd4 :
+    // PR-2b.4k iter 79: 8-byte qword fetch for FPU mem-form m64 ops.
+    // Placed AFTER read_length_dword (so dword-explicit arms still win
+    // priority) and BEFORE the rd_operand_16bit/4'd4 fallback (so the
+    // default doesn't shadow the qword request).
+    read_length_qword?          4'd8 :
     rd_operand_16bit?           4'd2 :
                                 4'd4;
 
@@ -566,13 +681,40 @@ always @(posedge clk) begin
     else if(read_done && ~(read_page_fault) && ~(read_ac_fault))    rd_one_mem_read <= `TRUE;
 end
 
-assign read_do = 
+// PR-2b.5g (iter 124): FLD m80fp keeps read_do asserted across BOTH beats
+// (gated by ~fld_m80_complete instead of ~rd_one_mem_read, which latches after
+// beat 0 and would otherwise stop the second beat).  All other ops keep the
+// original single-beat ~rd_one_mem_read gate untouched.
+assign read_do =
     ~(rd_reset) &&
-    ((rd_address_effective_ready && (read_rmw_virtual || read_virtual)) || memory_read_system) &&
-    ~(rd_one_mem_read) && ~(read_page_fault) && ~(read_ac_fault) &&
-    ~(rd_seg_gp_fault_init) && ~(rd_seg_gp_fault) && ~(rd_descriptor_gp_fault) && ~(rd_seg_ss_fault_init) && ~(rd_seg_ss_fault) && ~(rd_io_allow_fault) && ~(rd_ss_esp_from_tss_fault);
-        
-assign read_for_rd_ready = rd_one_mem_read || (read_done && ~(read_page_fault) && ~(read_ac_fault));
+    ~(read_page_fault) && ~(read_ac_fault) &&
+    ~(rd_seg_gp_fault_init) && ~(rd_seg_gp_fault) && ~(rd_descriptor_gp_fault) && ~(rd_seg_ss_fault_init) && ~(rd_seg_ss_fault) && ~(rd_io_allow_fault) && ~(rd_ss_esp_from_tss_fault) &&
+    ( (is_frstor_op)?
+        // PR-2c.ENV (iter 215): keep read_do asserted across all 17 beats (gated
+        // by ~frstor_complete, like m80's ~fld_m80_complete).
+        (rd_seg_ready && read_virtual && ~(frstor_complete)) :
+      (is_fld_m80_op)?
+        // iter 166: virtual reads now wait for rd_seg_ready (EA-ready +1) so the
+        // pipelined seg cone (rd_seg_linear / rd_seg_gp_fault_init) is valid this
+        // cycle; system reads keep their own memory_read_system gate (no seg path).
+        (rd_seg_ready && read_virtual && ~(fld_m80_complete)) :
+        ( ((rd_seg_ready && (read_rmw_virtual || read_virtual)) || memory_read_system) && ~(rd_one_mem_read) ) );
+
+// PR-2b.5g (iter 124): FLD m80fp signals ready only when beat 1 (the qword)
+// completes, so the autogen cond_281 hold spans both beats.
+// iter-223 WEDGE FIX: read_for_rd_ready was the MOMENTARY read_done pulse
+// (via *_beat_done). rd_ready = ~rd_waiting & rd_cmd!=NULL & ~exe_busy ALSO needs
+// ~exe_busy; if exe_busy was high during that single pulse cycle (a preceding FPU
+// arith op still draining), the rd_ready window was MISSED and never returned —
+// read_do is then gated off by the latched *_complete (so no new beat regenerates
+// the pulse) and rd_waiting hangs forever. This wedged any back-to-back FPU op
+// sequence with no fwait/GP spacing (FX Fighter's tight x87 loop; very likely also
+// the env-save FRSTOR family). FIX: hold read_for_rd_ready as a LEVEL via the
+// latched *_complete reg (which persists until rd_ready/rd_reset), OR'd with the
+// original same-cycle pulse so the fast (exe-not-busy) path is byte-unchanged.
+assign read_for_rd_ready = (is_frstor_op)? (frstor_complete || (frstor_beat_done && fr_is_env))            // last beat = env qword (step 16)
+                         : (is_fld_m80_op)? (fld_m80_complete || (fld_m80_beat_done && fld_m80_step == 1'b1))
+                                          : (rd_one_mem_read || (read_done && ~(read_page_fault) && ~(read_ac_fault)));
 
 assign read_4 = read_data[31:0];
 assign read_8 = read_data;
@@ -585,10 +727,15 @@ always @(posedge clk) begin
     else                                                    rd_address_effective_ready_delayed <= rd_address_effective_ready;
 end
 
+// iter 166: the seg cone is now pipelined, so rd_seg_gp_fault_init/ss_fault_init
+// are themselves +1-cycle-registered and land in the SAME cycle as
+// rd_address_effective_ready_delayed (also a +1 register of EA-ready).  Use the
+// *_init forms here (not the further-+1 rd_seg_gp_fault/ss_fault regs, which would
+// now be +2 and lag the delayed-ready by a cycle).
 assign write_virtual_check_ready =
     ~(rd_reset) &&
     rd_address_effective_ready_delayed &&
-    ~(rd_seg_gp_fault) && ~(rd_descriptor_gp_fault) && ~(rd_seg_ss_fault) && ~(rd_io_allow_fault) && ~(rd_ss_esp_from_tss_fault);
+    ~(rd_seg_gp_fault_init) && ~(rd_descriptor_gp_fault) && ~(rd_seg_ss_fault_init) && ~(rd_io_allow_fault) && ~(rd_ss_esp_from_tss_fault);
 
 //------------------------------------------------------------------------------ misc
 
@@ -616,7 +763,13 @@ assign rd_descriptor_not_in_limits =
 //------------------------------------------------------------------------------
 
 read_segment read_segment_inst(
-    
+
+    //clock / pipeline control (iter 166: seg-protection cone +1-cycle pipeline)
+    .clk                        (clk),                          //input
+    .rst_n                      (rst_n),                        //input
+    .rd_reset                   (rd_reset),                     //input
+    .rd_ready                   (rd_ready),                     //input
+
     //general input
     .es_cache                   (es_cache),                     //input [63:0]
     .cs_cache                   (cs_cache),                     //input [63:0]
@@ -663,7 +816,9 @@ read_segment read_segment_inst(
     .rd_seg_gp_fault_init       (rd_seg_gp_fault_init),         //output
     .rd_seg_ss_fault_init       (rd_seg_ss_fault_init),         //output
     
-    .rd_seg_linear              (rd_seg_linear)                 //output [31:0]
+    .rd_seg_linear              (rd_seg_linear),                //output [31:0]
+
+    .rd_seg_ready               (rd_seg_ready)                  //output
 );
 
 //------------------------------------------------------------------------------
@@ -916,6 +1071,7 @@ read_commands read_commands_inst(
     
     .read_length_word                   (read_length_word),                     //output
     .read_length_dword                  (read_length_dword),                    //output
+    .read_length_qword                  (read_length_qword),                    //output    PR-2b.4k iter 79
     
     .read_for_rd_ready                  (read_for_rd_ready),                    //input
     .write_virtual_check_ready          (write_virtual_check_ready),            //input
@@ -1042,7 +1198,5 @@ read_mutex read_mutex_inst(
 
     .rd_address_waiting             (rd_address_waiting)            //output
 );
-
-//------------------------------------------------------------------------------
 
 endmodule

@@ -263,7 +263,21 @@ module pipeline(
     output      [15:0]  io_write_address,
     output      [2:0]   io_write_length,
     output      [31:0]  io_write_data,
-    input               io_write_done
+    input               io_write_done,
+
+    // FPU activity trace (debug): {transc_retire, any_retire} 1-cycle pulses
+    output      [1:0]   fpu_trace_evt,
+    output      [31:0]  fpu_trace_eip,
+    output      [31:0]  fpu_trace_info,
+    // iter-254: ST(0) floatx80 operand-capture
+    output      [79:0]  fpu_trace_st0,
+    // iter-257: delivered float32 mem operand + dot-product mem-op flag
+    output      [31:0]  fpu_trace_mem_data,
+    output              fpu_trace_mem_arith,
+    // iter-261b: settled arith datapath snapshot (lightened)
+    output      [71:0]  fpu_trace_arith_snap,
+    // iter-255: FPU-stage busy exposed for the fault-coincidence trace
+    output              exe_fpu_busy
 );
 
 //------------------------------------------------------------------------------
@@ -680,6 +694,11 @@ wire [3:0]  rd_debug_read;
 wire [31:0] src_wire;
 wire [31:0] dst_wire;
 wire [31:0] rd_address_effective;
+// PR-2b.5g (iter 124): FLD m80fp high 16 bits ({sign,exp}) from read.v's
+// 2-beat FSM, forwarded to execute.v (low 64 bits ride the read_data lane).
+wire [15:0] rd_fpu_mem_data_hi;
+// PR-2c.ENV (iter 215): FRSTOR 8×ST image-order data from read.v's 94-byte FSM.
+wire [639:0] rd_fpu_st_regs;
 
 read read_inst(
     .clk                (clk),
@@ -858,7 +877,9 @@ read read_inst(
     .rd_debug_read                 (rd_debug_read),                 //output [3:0]
     .src_wire                      (src_wire),                      //output [31:0]
     .dst_wire                      (dst_wire),                      //output [31:0]
-    .rd_address_effective          (rd_address_effective)           //output [31:0]
+    .rd_address_effective          (rd_address_effective),          //output [31:0]
+    .rd_fpu_mem_data_hi            (rd_fpu_mem_data_hi),            //output [15:0]  PR-2b.5g iter 124
+    .rd_fpu_st_regs                (rd_fpu_st_regs)                 //output [639:0] PR-2c.ENV iter 215
 );
 
 //------------------------------------------------------------------------------
@@ -873,6 +894,8 @@ wire [463:0] exe_buffer_shifted;
 
 wire        wr_busy;
 wire        exe_ready;
+// iter-249: FPU-stage busy, execute -> write IRQ gate. iter-255: also a pipeline
+// output port (declared in the module header) for the fault-coincidence trace.
 wire [39:0] exe_decoder;
 wire [31:0] exe_eip_final;
 wire        exe_operand_32bit;
@@ -895,6 +918,18 @@ wire [31:0] exe_result;
 wire [31:0] exe_result2;
 wire [31:0] exe_result_push;
 wire [4:0]  exe_result_signals;
+
+// PR-2b.4l (iter 103): FCOMI/FUCOMI eflags writeback lane (execute → write).
+wire [2:0]  exe_fpu_eflags_value;
+wire        exe_fpu_eflags_we;
+// PR-2b.5a (iter 113): FSTP m80fp raw-store lane (execute → write).
+wire [79:0] exe_fpu_store_data;
+wire        exe_fpu_store_ready;
+// PR-2c.ENV (iter 211): FNSTENV env-image lane (execute → write).
+wire [79:0] exe_fpu_env_data;
+// PR-2c.ENV (iter 214): FNSAVE ST-area lane (execute → write).
+wire [639:0] exe_fpu_st_regs;   // packed physical slots r7..r0
+wire [2:0]  exe_fpu_save_top;   // pre-init TOP
 wire [3:0]  exe_arith_index;
 wire        exe_arith_sub_carry;
 wire        exe_arith_add_carry;
@@ -1107,11 +1142,20 @@ execute execute_inst(
     .src_wire                      (src_wire),                      //input [31:0]
     .dst_wire                      (dst_wire),                      //input [31:0]
     .rd_address_effective          (rd_address_effective),          //input [31:0]
-    
+
+    // PR-2b.4a (iter 53): 64-bit memory operand lane for FPU mem-form ops.
+    // pipeline.v's existing `read_data[63:0]` input (line 197) carries the
+    // memory operand for m32/m64.  execute.v latches a snapshot on `e_load`
+    // and forwards it to execute_fpu.v's `exe_mem_data` port (was tied 64'd0).
+    .rd_read_data                  (read_data),                     //input [63:0]
+    .rd_fpu_mem_data_hi            (rd_fpu_mem_data_hi),            //input [15:0]  PR-2b.5g iter 124
+    .rd_fpu_st_regs                (rd_fpu_st_regs),                //input [639:0] PR-2c.ENV iter 215
+
     //exe pipeline
     .wr_busy                       (wr_busy),                       //input
     .exe_ready                     (exe_ready),                     //output
-    
+    .exe_fpu_busy                  (exe_fpu_busy),                  //output (iter-249)
+
     .exe_decoder                   (exe_decoder),                   //output [39:0]
     .exe_eip_final                 (exe_eip_final),                 //output [31:0]
     .exe_operand_32bit             (exe_operand_32bit),             //output
@@ -1135,6 +1179,13 @@ execute execute_inst(
     .exe_result2                   (exe_result2),                   //output [31:0]
     .exe_result_push               (exe_result_push),               //output [31:0]
     .exe_result_signals            (exe_result_signals),            //output [4:0]
+    .exe_fpu_eflags_value          (exe_fpu_eflags_value),          //output [2:0]
+    .exe_fpu_eflags_we             (exe_fpu_eflags_we),             //output
+    .exe_fpu_store_data            (exe_fpu_store_data),            //output [79:0]  PR-2b.5a iter 113
+    .exe_fpu_store_ready           (exe_fpu_store_ready),           //output         PR-2b.5a iter 113
+    .exe_fpu_env_data              (exe_fpu_env_data),              //output [79:0]  PR-2c.ENV iter 211
+    .exe_fpu_st_regs               (exe_fpu_st_regs),               //output [639:0] PR-2c.ENV iter 214
+    .exe_fpu_save_top              (exe_fpu_save_top),              //output [2:0]   PR-2c.ENV iter 214
     .exe_arith_index               (exe_arith_index),               //output [3:0]
     .exe_arith_sub_carry           (exe_arith_sub_carry),           //output
     .exe_arith_add_carry           (exe_arith_add_carry),           //output
@@ -1143,7 +1194,14 @@ execute execute_inst(
     .src_final                     (src_final),                     //output [31:0]
     .dst_final                     (dst_final),                     //output [31:0]
     .exe_mult_overflow             (exe_mult_overflow),             //output
-    .exe_stack_offset              (exe_stack_offset)               //output [31:0]
+    .exe_stack_offset              (exe_stack_offset),              //output [31:0]
+    .fpu_trace_evt                 (fpu_trace_evt),                 //output [1:0]
+    .fpu_trace_eip                 (fpu_trace_eip),                 //output [31:0]
+    .fpu_trace_info                (fpu_trace_info),                //output [31:0]
+    .fpu_trace_st0                 (fpu_trace_st0),                 //output [79:0]
+    .fpu_trace_mem_data            (fpu_trace_mem_data),            //output [31:0] iter-257
+    .fpu_trace_mem_arith           (fpu_trace_mem_arith),           //output        iter-257
+    .fpu_trace_arith_snap          (fpu_trace_arith_snap)           //output [71:0] iter-261b
 );
 
 //------------------------------------------------------------------------------
@@ -1373,7 +1431,8 @@ write write_inst(
     //pipeline wr
     .wr_busy                       (wr_busy),                       //output
     .exe_ready                     (exe_ready),                     //input
-    
+    .exe_fpu_busy                  (exe_fpu_busy),                  //input (iter-249)
+
     .exe_decoder                   (exe_decoder),                   //input [39:0]
     .exe_eip_final                 (exe_eip_final),                 //input [31:0]
     .exe_operand_32bit             (exe_operand_32bit),             //input
@@ -1397,6 +1456,13 @@ write write_inst(
     .exe_result2                   (exe_result2),                   //input [31:0]
     .exe_result_push               (exe_result_push),               //input [31:0]
     .exe_result_signals            (exe_result_signals),            //input [4:0]
+    .exe_fpu_eflags_value          (exe_fpu_eflags_value),          //input [2:0]
+    .exe_fpu_eflags_we             (exe_fpu_eflags_we),             //input
+    .exe_fpu_store_data            (exe_fpu_store_data),            //input [79:0]  PR-2b.5a iter 113
+    .exe_fpu_store_ready           (exe_fpu_store_ready),           //input         PR-2b.5a iter 113
+    .exe_fpu_env_data              (exe_fpu_env_data),              //input [79:0]  PR-2c.ENV iter 211
+    .exe_fpu_st_regs               (exe_fpu_st_regs),               //input [639:0] PR-2c.ENV iter 214
+    .exe_fpu_save_top              (exe_fpu_save_top),              //input [2:0]   PR-2c.ENV iter 214
     .exe_arith_index               (exe_arith_index),               //input [3:0]
     .exe_arith_sub_carry           (exe_arith_sub_carry),           //input
     .exe_arith_add_carry           (exe_arith_add_carry),           //input

@@ -75,7 +75,25 @@ module ao486 (
 	output       [15:0] io_write_address,
 	output       [2:0]  io_write_length,
 	output       [31:0] io_write_data,
-	input               io_write_done
+	input               io_write_done,
+
+	// FPU activity trace (debug): {transc_retire, any_retire} 1-cycle pulses
+	output       [1:0]  fpu_trace_evt,
+	output       [31:0] fpu_trace_eip,
+	output       [31:0] fpu_trace_info,
+	// iter-254: ST(0) floatx80 operand-capture
+	output       [79:0] fpu_trace_st0,
+	output              fpu_trace_exc_evt,
+	output       [31:0] fpu_trace_exc_eip,
+	output       [31:0] fpu_trace_exc_info,
+	// iter-255: fault-coincidence trace (exception-entry flush while FPU op mid-FSM)
+	output              fpu_trace_exc_init,
+	output              fpu_trace_exe_fpu_busy,
+	// iter-257: delivered float32 mem operand + dot-product mem-op flag
+	output       [31:0] fpu_trace_mem_data,
+	output              fpu_trace_mem_arith,
+	// iter-261b: settled arith datapath snapshot (lightened)
+	output       [71:0] fpu_trace_arith_snap
 );
 
 //------------------------------------------------------------------------------
@@ -163,10 +181,22 @@ wire [15:0] exc_error_code;
 wire        exc_push_error;
 wire        exc_soft_int;
 wire        exc_soft_int_ib;
+wire [4:0]  exc_trace_src;
 wire        exc_pf_read;
 wire        exc_pf_write;
 wire        exc_pf_code;
 wire        exc_pf_check;
+
+assign fpu_trace_exc_evt  = exc_load && ~(interrupt_done) && ~(exc_soft_int);
+assign fpu_trace_exc_eip  = exc_eip;
+assign fpu_trace_exc_info = { exc_trace_src, exc_push_error, exc_soft_int, exc_soft_int_ib, exc_vector, exc_error_code };
+
+// iter-255: fault-coincidence trace — an exception-entry flush concurrent with an
+// in-flight (mid-FSM) FPU op is the uncovered corruption path (the external-IRQ
+// path is gated by iter-249's ~exe_fpu_busy; exc_init is NOT).
+wire exe_fpu_busy;
+assign fpu_trace_exc_init     = exc_init;
+assign fpu_trace_exe_fpu_busy = exe_fpu_busy;
 
 wire [31:2] avm_address_pre;
 assign      avm_address = {avm_address_pre[31:21], avm_address_pre[20] & a20_enable, avm_address_pre[19:2]};
@@ -313,7 +343,8 @@ exception exception_inst(
     .rd_is_front                   (rd_is_front),                   //input
     .exe_is_front                  (exe_is_front),                  //input
     .wr_is_front                   (wr_is_front),                   //input
-    
+    .exe_fpu_busy                  (exe_fpu_busy),                  //input  iter-285: gate active_dec/active_rd
+
     //interrupt
     .interrupt_vector              (interrupt_vector),              //input [7:0]
     .interrupt_done                (interrupt_done),                //output
@@ -350,7 +381,8 @@ exception exception_inst(
     .exc_push_error                (exc_push_error),                //output
     .exc_soft_int                  (exc_soft_int),                  //output
     .exc_soft_int_ib               (exc_soft_int_ib),               //output
-    
+    .exc_trace_src                 (exc_trace_src),                 //output [4:0]
+
     .exc_pf_read                   (exc_pf_read),                   //output
     .exc_pf_write                  (exc_pf_write),                  //output
     .exc_pf_code                   (exc_pf_code),                   //output
@@ -777,9 +809,17 @@ pipeline pipeline_inst(
     //io write
     .io_write_do                   (io_write_do),                   //output
     .io_write_address              (io_write_address),              //output [15:0]
-    .io_write_length               (io_write_length),               //output [2:0]
-    .io_write_data                 (io_write_data),                 //output [31:0]
-    .io_write_done                 (io_write_done)                  //input
+	.io_write_length               (io_write_length),               //output [2:0]
+	.io_write_data                 (io_write_data),                 //output [31:0]
+	.io_write_done                 (io_write_done),                 //input
+	.fpu_trace_evt                 (fpu_trace_evt),                 //output [1:0]
+	.fpu_trace_eip                 (fpu_trace_eip),                 //output [31:0]
+	.fpu_trace_info                (fpu_trace_info),                //output [31:0]
+	.fpu_trace_st0                 (fpu_trace_st0),                 //output [79:0]
+	.exe_fpu_busy                  (exe_fpu_busy),                  //output (iter-255)
+	.fpu_trace_mem_data            (fpu_trace_mem_data),            //output [31:0] iter-257
+	.fpu_trace_mem_arith           (fpu_trace_mem_arith),           //output        iter-257
+	.fpu_trace_arith_snap          (fpu_trace_arith_snap)           //output [71:0] iter-261b
 );
 
 //------------------------------------------------------------------------------
