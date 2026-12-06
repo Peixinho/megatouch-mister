@@ -114,29 +114,61 @@ always @(posedge clk) begin
 	if (vs_in & ~old_vs) vcnt <= 0;
 end
 
-// ---- sprite lookup (offset from the hot spot, divided by the scale)
+// ---- sprite lookup, pipelined over 3 clocks (the HDMI pixel clock is up to 148.5 MHz)
+// The arrow is at most 36 x 57 output pixels, so only the low 6 bits of the offset matter once
+// the in-range checks pass; that keeps the divide-by-3 small.
 wire [12:0] dxs = {1'b0, hcnt} - {1'b0, px};
 wire [12:0] dys = {1'b0, vcnt} - {1'b0, py};
-wire        in_x = ~dxs[12] && dxs[11:0] < (scale == 2 ? 12'd36 : scale == 1 ? 12'd24 : 12'd12);
-wire        in_y = ~dys[12] && dys[11:0] < (scale == 2 ? 12'd57 : scale == 1 ? 12'd38 : 12'd19);
 
-function [11:0] div_scale(input [11:0] v, input [1:0] s);
-	div_scale = (s == 2) ? v / 12'd3 : (s == 1) ? {1'b0, v[11:1]} : v;
+// stage 1: offsets and range checks
+reg  [5:0] dx1, dy1;
+reg        hit1;
+reg [23:0] din1;
+reg        hs1, vs1, de1;
+always @(posedge clk) begin
+	dx1  <= dxs[5:0];
+	dy1  <= dys[5:0];
+	hit1 <= show && de_in &&
+	        ~dxs[12] && dxs[11:0] < (scale == 2 ? 12'd36 : scale == 1 ? 12'd24 : 12'd12) &&
+	        ~dys[12] && dys[11:0] < (scale == 2 ? 12'd57 : scale == 1 ? 12'd38 : 12'd19);
+	din1 <= din; hs1 <= hs_in; vs1 <= vs_in; de1 <= de_in;
+end
+
+// stage 2: sprite column/row
+function [4:0] div_scale(input [5:0] v, input [1:0] s);
+	div_scale = (s == 2) ? v / 6'd3 : (s == 1) ? {1'b0, v[5:1]} : v[4:0];
 endfunction
 
-wire  [4:0] col  = div_scale(dxs[11:0], scale);
-wire  [4:0] row  = div_scale(dys[11:0], scale);
-wire [23:0] rbits = arrow_row(row);
-wire  [1:0] pix  = (show && de_in && in_x && in_y) ? rbits[23 - {col, 1'b0} -: 2] : 2'd0;
-
+reg  [4:0] col2, row2;
+reg        hit2;
+reg [23:0] din2;
+reg        hs2, vs2, de2;
 always @(posedge clk) begin
-	hs_out <= hs_in;
-	vs_out <= vs_in;
-	de_out <= de_in;
-	case (pix)
+	col2 <= div_scale(dx1, scale);
+	row2 <= div_scale(dy1, scale);
+	hit2 <= hit1;
+	din2 <= din1; hs2 <= hs1; vs2 <= vs1; de2 <= de1;
+end
+
+// stage 3: arrow bitmap
+wire [23:0] rbits = arrow_row(row2);
+reg   [1:0] pix3;
+reg  [23:0] din3;
+reg         hs3, vs3, de3;
+always @(posedge clk) begin
+	pix3 <= hit2 ? rbits[23 - {col2, 1'b0} -: 2] : 2'd0;
+	din3 <= din2; hs3 <= hs2; vs3 <= vs2; de3 <= de2;
+end
+
+// output
+always @(posedge clk) begin
+	hs_out <= hs3;
+	vs_out <= vs3;
+	de_out <= de3;
+	case (pix3)
 		2'd1:    dout <= 24'h000000;
 		2'd2:    dout <= pressed ? 24'hFFE000 : 24'hFFFFFF;
-		default: dout <= din;
+		default: dout <= din3;
 	endcase
 end
 
