@@ -889,6 +889,9 @@ sys_umuldiv #(12,12,12) ar_muldiv
 	.result(ar_md_res)
 );
 
+wire        ptr_en, ptr_press;
+wire [13:0] ptr_x, ptr_y;
+
 reg [11:0] hmin;
 reg [11:0] hmax;
 reg [11:0] vmin;
@@ -1180,6 +1183,34 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
 	wire [23:0] hdmi_data_osd;
 	wire        hdmi_de_osd, hdmi_vs_osd, hdmi_hs_osd;
 
+	wire [23:0] hdmi_data_ptr;
+	wire        hdmi_de_ptr, hdmi_vs_ptr, hdmi_hs_ptr;
+
+	pointer_overlay hdmi_pointer
+	(
+		.clk(clk_hdmi),
+
+		.enable(ptr_en & ~dis_output),
+		.press(ptr_press),
+		.x(ptr_x),
+		.y(ptr_y),
+
+		.hmin(hmin),
+		.hmax(hmax),
+		.vmin(vmin),
+		.vmax(vmax),
+
+		.din(hdmi_data_mask),
+		.hs_in(hdmi_hs_mask),
+		.vs_in(hdmi_vs_mask),
+		.de_in(hdmi_de_mask),
+
+		.dout(hdmi_data_ptr),
+		.hs_out(hdmi_hs_ptr),
+		.vs_out(hdmi_vs_ptr),
+		.de_out(hdmi_de_ptr)
+	);
+
 	osd hdmi_osd
 	(
 		.clk_sys(clk_sys),
@@ -1189,10 +1220,10 @@ cyclonev_hps_interface_peripheral_i2c hdmi_i2c
 		.io_din(io_din),
 
 		.clk_video(clk_hdmi),
-		.din(hdmi_data_mask),
-		.hs_in(hdmi_hs_mask),
-		.vs_in(hdmi_vs_mask),
-		.de_in(hdmi_de_mask),
+		.din(hdmi_data_ptr),
+		.hs_in(hdmi_hs_ptr),
+		.vs_in(hdmi_vs_ptr),
+		.de_in(hdmi_de_ptr),
 
 		.dout(hdmi_data_osd),
 		.hs_out(hdmi_hs_osd),
@@ -1856,6 +1887,11 @@ emu emu
 `endif
 
 	.BUTTONS(btn),
+	.PTR_EN(ptr_en),
+	.PTR_PRESS(ptr_press),
+	.PTR_X(ptr_x),
+	.PTR_Y(ptr_y),
+
 	.OSD_STATUS(osd_status),
 
 	.SD_SCK(SD_CLK),

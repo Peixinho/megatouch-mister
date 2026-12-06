@@ -74,6 +74,7 @@ localparam CONF_STR =
 	"P1O4,VSync,60Hz,Variable;",
 	"P1O8,16/24bit mode,BGR,RGB;",
 	"P1O9,16bit format,565,1555;",
+	"P1O[64],Pointer on HDMI,On,Off;",
 	"P1oS,Low-Res,Native,4x;",
 	"P1oDE,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 	"P1oN,Border,No,Yes;",
@@ -158,7 +159,7 @@ wire        ps2_mouse_clk_in;
 wire        ps2_mouse_data_in;
 
 wire  [1:0] buttons;
-wire [63:0] status;
+wire [127:0] status;
 
 wire [13:0] joystick_0;
 wire [13:0] joystick_1;
@@ -444,6 +445,12 @@ microtouch #(.CLK_HZ(1_843_200)) microtouch   // clk_uart1 = 1.8432 MHz (UART sp
 	.x     (touch_x),
 	.y     (touch_y)
 );
+
+// pointer drawn by sys_top on the scaled HDMI output (OSD: Pointer on HDMI)
+assign PTR_EN    = ~status[64];
+assign PTR_PRESS = touch_pressed;
+assign PTR_X     = touch_x;
+assign PTR_Y     = touch_y;
 
 assign uart1_cts = touch_com1 ? 1'b0 : ~hps_mpu & UART_CTS;
 assign uart1_dcd = touch_com1 ? 1'b0 : ~hps_mpu & UART_DSR;

@@ -150,4 +150,10 @@ input         UART_DSR,
 input   [6:0] USER_IN,
 output  [6:0] USER_OUT,
 
+// Pointer drawn on the scaled HDMI output (after the scaler, below the OSD)
+output        PTR_EN,
+output        PTR_PRESS,
+output [13:0] PTR_X,      // 0 = left edge of the image, 16383 = right edge
+output [13:0] PTR_Y,      // 0 = top, 16383 = bottom
+
 input         OSD_STATUS
