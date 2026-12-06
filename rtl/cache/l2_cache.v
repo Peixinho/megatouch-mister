@@ -218,7 +218,10 @@ wire mrt_rgn = (CPU_ADDR[ADDRBITS+1:14] == 'hD);                                
 wire [11:0] merit_seg = merit_bank[4] ? (12'hFD1 + merit_bank[2:0]) : {7'b1111110, merit_bank};
 localparam [12:0] NVR_SEG = 13'h1FA1;
 localparam [24:0] SAV_HDR = 25'h1FA0000;
-localparam [31:0] SAV_DWORDS = 32'h00023FFE;   // file size 0x90000 = (dwords + 2) * 4
+// Only the header and NVRAM are written to the save file (64KB): the firmware writes it with O_SYNC in its
+// main loop, and a 576KB write blocked it for 2-4 s, long enough for the DOS CD driver to fail (Critical Error).
+// The flash stays in DDR for the session; the game rebuilds it from the CD at boot.
+localparam [31:0] SAV_DWORDS = 32'h00003FFE;   // file size 0x10000 = (dwords + 2) * 4
 
 // flash command decoding: byte lane, data and the low 15 address bits of a CPU write
 wire        fl_bank = merit_bank[4];
@@ -229,12 +232,14 @@ wire        fl_unl1 = (fl_data == 8'hAA) && (fl_a15 == 15'h5555);
 wire        fl_unl2 = (fl_data == 8'h55) && (fl_a15 == 15'h2AAA);
 wire        sav_rgn = nvr_rgn | (mrt_rgn & fl_bank);
 
-// ask the firmware to write the save file: some seconds after the last change, at least every ~minute
+// ask the firmware to write the save file: some seconds after the last NVRAM change (or ~1 min if writes
+// keep coming), but not more than once every ~5 min (each save stalls the firmware and shows an OSD message)
 reg         sav_dirty;
 reg         sav_req;
 reg  [31:0] sav_cnt = 0;
 reg  [26:0] sav_idle;
 reg  [30:0] sav_age;
+reg  [32:0] sav_gap = {33{1'b1}};
 wire        sav_start = (state == IDLE) && !DDRAM_BUSY && !CPU_RD && !CPU_WE && sav_req;
 always @(posedge CLK) begin
 	if (RESET) begin
@@ -244,9 +249,9 @@ always @(posedge CLK) begin
 	else begin
 		if (~&sav_idle) sav_idle <= sav_idle + 1'd1;
 		if (~&sav_age)  sav_age  <= sav_age  + 1'd1;
-		if (sav_dirty && (&sav_idle || &sav_age)) sav_req <= 1'b1;
-		if (state == IDLE && !DDRAM_BUSY && CPU_WE && ram_rgn &&
-		    (nvr_rgn || (mrt_rgn && fl_bank && (flash_armed || flash_cyc == 3'd5)))) begin
+		if (~&sav_gap)  sav_gap  <= sav_gap  + 1'd1;
+		if (sav_dirty && &sav_gap && (&sav_idle || &sav_age)) sav_req <= 1'b1;
+		if (state == IDLE && !DDRAM_BUSY && CPU_WE && ram_rgn && nvr_rgn) begin
 			if (!sav_dirty) sav_age <= 0;
 			sav_dirty <= 1'b1;
 			sav_idle  <= 0;
@@ -255,6 +260,7 @@ always @(posedge CLK) begin
 			sav_req   <= 1'b0;
 			sav_dirty <= 1'b0;
 			sav_cnt   <= sav_cnt + 1'd1;
+			sav_gap   <= 0;
 		end
 	end
 end

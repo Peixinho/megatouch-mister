@@ -105,7 +105,7 @@ initial begin
   check(rdw(HDR), 64'h00000000FFFFFFFF, "no header write before idle timeout");
   // save request after the idle time: header gets counter 1 and the size
   @(negedge clk); dut.sav_idle = 27'h7FFFF00; repeat(600) @(posedge clk);
-  check(rdw(HDR) >> 32, 32'h00023FFE, "header size");
+  check(rdw(HDR) >> 32, 32'h00003FFE, "header size");
   check(rdw(HDR) & 64'hFFFFFFFF, 1, "header counter");
   rd32(32'hC8010, v); check(v, 32'hFFFF77FF, "NVRAM after header write");
   if (errors) $display("FAIL: %0d errors", errors); else $display("PASS (%0d DDR writes)", writes);
