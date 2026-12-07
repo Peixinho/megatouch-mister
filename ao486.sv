@@ -65,6 +65,7 @@ localparam CONF_STR =
 	"oT,COM1,Touchscreen,Serial port;",
 	"oU,Touch pointer,Mouse,Analog + Btn1;",
 	"oV,CD on IDE 1-0 seen as,Primary (Megatouch),Secondary;",
+	"O[65],Tablet remote (port 8080),Off,On;",
 	"-;",
 	"oJM,CPU Preset,User Defined,~PC XT-7MHz,~PC AT-8MHz,~PC AT-10MHz,~PC AT-20MHz,~PS/2-20MHz,~386SX-25MHz,~386DX-33Mhz,~386DX-40Mhz,~486SX-33Mhz,~486DX-33Mhz,MAX (unstable);",
 	"-;",
@@ -798,6 +799,8 @@ system system
 	.ide_swap             (~status[63]),
 
 	.merit_setup          (merit_setup),
+	.remote_en            (status[65]),
+	.remote_fb            ({fb_en, 4'd0, fb_fmt[2:0], fb_height, fb_width, fb_base}),
 	.merit_calibrate      (merit_calibrate),
 	.merit_coin           (merit_coin),
 	.merit_key_wr         (merit_key_wr),

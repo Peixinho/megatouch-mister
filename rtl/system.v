@@ -44,6 +44,8 @@ module system
 	// Merit Megatouch XL I/O card
 	input         ide_swap,        // 1: IDE 1-x answers at 0x1F0/IRQ14, IDE 0-x at 0x170/IRQ15
 	input         merit_setup,
+	input         remote_en,       // OSD: tablet remote (audio tap + flag for the ARM service)
+	input  [63:0] remote_fb,       // {fb_en, 4'd0, fmt[2:0], height[11:0], width[11:0], base[31:0]} for the ARM service
 	input         merit_calibrate,
 	input   [3:0] merit_coin,
 	input         merit_key_wr,
@@ -311,6 +313,11 @@ wire        ev_exc;
 wire [31:0] ev_exc_eip, ev_exc_info;
 wire        ev_fpu_busy;
 
+// codec samples, also tapped by the cache for the tablet remote
+wire [15:0] codec_l, codec_r;
+wire        codec_stb;
+wire [15:0] codec_rate;
+
 l2_cache cache
 (
 	.CLK               (clk_sys),
@@ -351,6 +358,16 @@ l2_cache cache
 
 	.uma_ram           (uma_ram),
 	.merit_bank        (merit_bank),
+
+	.remote_en         (remote_en),
+	.remote_fb         (remote_fb),
+	.pal_we            (video_pal_we),
+	.pal_a             (video_pal_a),
+	.pal_d             (video_pal_d),
+	.aud_stb           (codec_stb),
+	.aud_l             (codec_l),
+	.aud_r             (codec_r),
+	.aud_rate          (codec_rate),
 
 	.dbg_eip           (dbg_eip),
 	.dbg_cs_base       (dbg_cs_base),
@@ -486,7 +503,6 @@ wire [7:0] iobus_readdata8 =
 wire  [7:0] codec_readdata;
 wire        codec_dma_req;
 wire        codec_irq;
-wire [15:0] codec_l, codec_r;
 wire [15:0] sb_raw_l, sb_raw_r;
 wire        dma_ch1_ack;
 
@@ -508,7 +524,9 @@ cs4231 cs4231
 
 	.irq           (codec_irq),
 	.sample_l      (codec_l),
-	.sample_r      (codec_r)
+	.sample_r      (codec_r),
+	.sample_stb    (codec_stb),
+	.sample_rate   (codec_rate)
 );
 
 // DMA channel 1 is shared: the codec has priority while it requests

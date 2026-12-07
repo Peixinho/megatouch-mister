@@ -36,7 +36,9 @@ module cs4231
 	output            irq,
 
 	output reg [15:0] sample_l,
-	output reg [15:0] sample_r
+	output reg [15:0] sample_r,
+	output reg        sample_stb,      // one clock after sample_l/r take a new played sample
+	output     [15:0] sample_rate      // current playback rate in Hz
 );
 
 reg  [7:0] r[0:15];
@@ -169,6 +171,10 @@ function [15:0] att;
 		att = ctl[7] ? 16'd0 : ($signed(s) >>> ctl[5:2]);
 	end
 endfunction
+
+assign sample_rate = rate;
+
+always @(posedge clk) sample_stb <= !reset && frame_done;
 
 always @(posedge clk) begin
 	if(reset || !play) begin

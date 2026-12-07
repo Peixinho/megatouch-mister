@@ -45,6 +45,16 @@ module l2_cache #(parameter ADDRBITS = 24)
 	// Merit Megatouch XL I/O card: bank shown in the 64KB window at 0xD0000
 	input   [4:0] merit_bank,
 
+	input         remote_en,        // OSD "Tablet remote"
+	input  [63:0] remote_fb,        // framebuffer description, copied to the header (word 2)
+	input         pal_we,           // VGA DAC palette write (also copied for the remote)
+	input   [7:0] pal_a,
+	input  [17:0] pal_d,            // {R, G, B}, 6 bits each
+	input         aud_stb,          // codec played a sample (aud_l/aud_r valid)
+	input  [15:0] aud_l,
+	input  [15:0] aud_r,
+	input  [15:0] aud_rate,
+
 	// debug trap: who writes zero over the timer vector (INT 08h at 0:20h)?
 	input  [31:0] dbg_eip,
 	input  [31:0] dbg_cs_base,
@@ -98,7 +108,9 @@ localparam [3:0]
 	VGABYTECHECK  = 8,
 	VGAWRITE      = 9,
 	ERASE         = 10,
-	DBGWRITE      = 11;
+	DBGWRITE      = 11,
+	AUDWRITE      = 12,
+	PALWRITE      = 13;
 
 // memory
 wire              [31:0] readdata_cache[0:ASSOCIATIVITY-1];
@@ -292,6 +304,7 @@ end
 
 wire [7:0] be64 = CPU_ADDR[0] ? {CPU_BE, 4'h0} : {4'h0, CPU_BE};
 
+
 `ifdef MEGATOUCH_TRAP
 // ---- debug trap (written to DDR byte 0xFF80000, outside the PC RAM)
 // word 0: magic 'TRAP' + number of writes seen after the trap, word 1: {cs_base, eip}, word 2: flags,
@@ -409,6 +422,92 @@ localparam [24:0] DBG_BASE = 25'h1FF0000;
 localparam  [4:0] DBG_N    = 5'd20;
 wire [24:0] dbg_addr = DBG_BASE + dbg_idx;
 `endif
+
+// ---- tablet remote audio tap, read by the ARM (HPS phys 0x3FE00000):
+//   byte 0xFE00000 ring of 16384 64-bit words, each two stereo samples {r1, l1, r0, l0} (16-bit signed)
+//   byte 0xFE20000 header word 0: {'MTAU', words written (monotonic, ring index = count % 16384)}
+//   byte 0xFE20008 header word 1: {heartbeat[23:0], flags[7:0] (bit0 remote on), dropped[15:0], rate[15:0]}
+//   byte 0xFE20010 header word 2: {fb_en, 4'd0, fb_fmt[2:0] (011 8bpp, 100 16bpp), height[11:0], width[11:0],
+//                                  fb_base[31:0] (HPS address of the displayed picture)}
+//   byte 0xFE20018 header word 3: {'MPAL', palette copies completed}
+//   byte 0xFE21000 VGA palette, 256 x 32-bit {14'd0, R6, G6, B6}; rewritten after every change of the DAC
+//                  (one 64-bit word per free memory slot), the count in word 3 goes up when a copy is done
+// Data is written before the header, so everything up to the count is valid. With the remote off only
+// the header is written (heartbeat, ~every 19 ms at 56 MHz) so the ARM service can see the switch.
+localparam [24:0] AUD_RING = 25'h1FC0000;
+localparam [24:0] AUD_HDR  = 25'h1FC4000;
+reg  [31:0] aud_half;
+reg         aud_odd = 1'b0;
+reg  [63:0] aud_word;
+reg         aud_pend = 1'b0, aud_data = 1'b0;
+reg  [31:0] aud_count = 0;
+reg  [15:0] aud_drop = 0;
+reg  [23:0] aud_hb = 0;
+reg  [19:0] aud_tmr = 0;
+reg   [2:0] aud_idx;
+wire        aud_start = (state == IDLE) && !DDRAM_BUSY && !CPU_RD && !CPU_WE && aud_pend &&
+                        !sav_start && !erase_req && !flc_pend && !(dbg_trapped && !dbg_dumped);
+wire        aud_done  = (state == AUDWRITE) && !DDRAM_BUSY && (aud_idx == 3'd4);
+always @(posedge CLK) begin
+	aud_tmr <= aud_tmr + 1'd1;
+	if (aud_done) begin
+		aud_pend <= 1'b0;
+		if (aud_data) aud_count <= aud_count + 1'd1;
+	end
+	if (aud_stb && remote_en) begin
+		aud_odd <= ~aud_odd;
+		if (!aud_odd) aud_half <= {aud_r, aud_l};
+		else if (aud_pend && !aud_done) aud_drop <= aud_drop + 1'd1;
+		else begin
+			aud_word <= {aud_r, aud_l, aud_half};
+			aud_data <= 1'b1;
+			aud_pend <= 1'b1;
+			aud_tmr  <= 0;
+		end
+	end
+	else if (&aud_tmr && !aud_pend) begin           // heartbeat: header only
+		aud_data <= 1'b0;
+		aud_pend <= 1'b1;
+		aud_hb   <= aud_hb + 1'd1;
+	end
+end
+
+// palette copy for the remote: entries in two RAMs (even/odd) so that one 64-bit word = two entries
+localparam [24:0] PAL_TAB = 25'h1FC4200;
+localparam [24:0] PAL_HDR = 25'h1FC4003;
+reg  [17:0] pal_even [0:127];
+reg  [17:0] pal_odd  [0:127];
+reg  [17:0] pal_eq, pal_oq;
+reg         pal_dirty = 1'b0, pal_busy = 1'b0;
+reg   [7:0] pal_step;                // 0..127: table words, 128: header
+reg  [31:0] pal_seq = 0;
+reg         pal_ph;
+reg         remote_en_d = 1'b0;
+always @(posedge CLK) begin
+	if (pal_we & ~pal_a[0]) pal_even[pal_a[7:1]] <= pal_d;
+	if (pal_we &  pal_a[0]) pal_odd [pal_a[7:1]] <= pal_d;
+	pal_eq <= pal_even[pal_step[6:0]];
+	pal_oq <= pal_odd [pal_step[6:0]];
+end
+wire        pal_start = (state == IDLE) && !DDRAM_BUSY && !CPU_RD && !CPU_WE && pal_busy && !aud_pend &&
+                        !sav_start && !erase_req && !flc_pend && !(dbg_trapped && !dbg_dumped);
+wire        pal_done  = (state == PALWRITE) && !DDRAM_BUSY && pal_ph;
+always @(posedge CLK) begin
+	remote_en_d <= remote_en;
+	if ((pal_we || (remote_en && !remote_en_d)) && remote_en) pal_dirty <= 1'b1;   // also on switching it on
+	if (!pal_busy && pal_dirty && !pal_we) begin
+		pal_busy  <= 1'b1;
+		pal_dirty <= 1'b0;
+		pal_step  <= 8'd0;
+	end
+	if (pal_done) begin
+		if (pal_step == 8'd128) begin
+			pal_busy <= 1'b0;
+			pal_seq  <= pal_seq + 1'd1;
+		end
+		else pal_step <= pal_step + 1'd1;
+	end
+end
 
 always @(posedge CLK) begin
 	reg [ASSO_BITS:0] i;
@@ -567,6 +666,18 @@ always @(posedge CLK) begin
 							dbg_idx    <= 5'd0;
 							vgabusy    <= 1'b1;
 							state      <= DBGWRITE;
+						end
+
+						if (pal_start) begin                 // tablet remote palette: one table word or the header
+							pal_ph  <= 1'b0;
+							vgabusy <= 1'b1;
+							state   <= PALWRITE;
+						end
+
+						if (aud_start) begin                 // tablet remote audio: sample word and header
+							aud_idx <= aud_data ? 3'd0 : 3'd1;
+							vgabusy <= 1'b1;
+							state   <= AUDWRITE;
 						end
 
 						if (sav_start) begin                 // save header: new counter makes the firmware write the file
@@ -799,6 +910,42 @@ always @(posedge CLK) begin
 						ram_burstcnt <= 8'h01;
 						ram_we       <= 1'b1;
 						dbg_idx      <= dbg_idx + 1'd1;
+					end
+				end
+
+			PALWRITE:
+				if (!DDRAM_BUSY) begin
+					if (pal_ph) begin
+						state   <= IDLE;
+						vgabusy <= 1'b0;
+					end
+					else begin
+						ram_addr     <= (pal_step == 8'd128) ? PAL_HDR : (PAL_TAB + pal_step[6:0]);
+						ram_din      <= (pal_step == 8'd128) ? {32'h4C41504D, pal_seq + 1'd1} :
+						                                       {14'd0, pal_oq, 14'd0, pal_eq};
+						ram_be       <= 8'hFF;
+						ram_burstcnt <= 8'h01;
+						ram_we       <= 1'b1;
+						pal_ph       <= 1'b1;
+					end
+				end
+
+			AUDWRITE:
+				if (!DDRAM_BUSY) begin
+					if (aud_idx == 3'd4) begin
+						state   <= IDLE;
+						vgabusy <= 1'b0;
+					end
+					else begin
+						ram_addr     <= (aud_idx == 3'd0) ? (AUD_RING + aud_count[13:0]) : (AUD_HDR + aud_idx - 1'd1);
+						ram_din      <= (aud_idx == 3'd0) ? aud_word :
+						                (aud_idx == 3'd1) ? {32'h5541544D, aud_count + aud_data} :
+						                (aud_idx == 3'd2) ? {aud_hb, 7'd0, remote_en, aud_drop, aud_rate} :
+						                                    remote_fb;
+						ram_be       <= 8'hFF;
+						ram_burstcnt <= 8'h01;
+						ram_we       <= 1'b1;
+						aud_idx      <= aud_idx + 1'd1;
 					end
 				end
 
