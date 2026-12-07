@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<title>Megatouch</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+               touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  canvas { position: absolute; image-rendering: auto; touch-action: none; }
+  #scan { position: absolute; pointer-events: none; display: none; }
+  #bar { position: fixed; top: 0; right: 44px; display: flex; flex-wrap: wrap; justify-content: flex-end;
+         max-width: calc(100% - 56px); gap: 6px; padding: 6px;
+         transition: opacity .3s; z-index: 2; }
+  #bar.hidden { opacity: 0; pointer-events: none; }
+  #bar button { font: 600 14px system-ui, sans-serif; color: #fff; background: rgba(40,40,40,.85);
+                border: 1px solid #666; border-radius: 8px; padding: 8px 12px; }
+  #menu { position: fixed; top: 6px; right: 6px; z-index: 3; width: 36px; height: 36px; border-radius: 18px;
+          background: rgba(40,40,40,.6); color: #fff; border: 1px solid #555; font: 20px system-ui; }
+  #status { position: fixed; left: 8px; bottom: 6px; color: #888; font: 12px system-ui; z-index: 2; }
+  #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+         color: #ddd; font: 600 20px system-ui, sans-serif; padding: 24px; z-index: 1; background: rgba(0,0,0,.8); }
+</style>
+</head>
+<body>
+<canvas id="c" width="640" height="480"></canvas>
+<div id="scan"></div>
+<button id="menu" aria-label="Menu">&#9776;</button>
+<div id="bar" class="hidden">
+  <button id="fs">Fullscreen</button>
+  <button id="snd">Sound: On</button>
+  <button id="scanBtn">Scanlines: Off</button>
+  <button data-key="coin">Coin</button>
+  <button data-key="setup">Setup (F2)</button>
+  <button data-key="calibrate">Calibrate (F3)</button>
+</div>
+<div id="status">connecting…</div>
+<div id="msg"></div>
+<script>
+"use strict";
+const W = 640, H = 480;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const img = ctx.createImageData(W, H), px = new Uint32Array(img.data.buffer);
+const status = document.getElementById("status");
+
+// ---- layout: keep 4:3, as large as possible
+// scanlines: a dark line over the lower part of each game line (or of each group of lines when a game
+// line is smaller than ~3 device pixels, which would only shimmer)
+const scan = document.getElementById("scan");
+const SCAN = [["Off", 0], ["Light", 0.25], ["Strong", 0.5]];
+let scanLevel = +(localStorage.getItem("mt_scan") || 0) % SCAN.length;
+function layout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const s = Math.min(vw / W, vh / H);
+  for (const e of [cv, scan]) {
+    e.style.width = (W * s) + "px"; e.style.height = (H * s) + "px";
+    e.style.left = ((vw - W * s) / 2) + "px"; e.style.top = ((vh - H * s) / 2) + "px";
+  }
+  const a = SCAN[scanLevel][1];
+  scan.style.display = a ? "block" : "none";
+  if (a) {
+    const dev = s * (window.devicePixelRatio || 1);            // device pixels per game line
+    const k = Math.max(1, Math.ceil(3 / dev));                  // game lines per scanline
+    const period = k * s;                                       // in CSS pixels
+    scan.style.backgroundImage = `linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0) 50%, rgba(0,0,0,${a}) 50%, rgba(0,0,0,${a}) 100%)`;
+    scan.style.backgroundSize = `100% ${period}px`;
+  }
+  document.getElementById("scanBtn").textContent = "Scanlines: " + SCAN[scanLevel][0];
+}
+window.addEventListener("resize", layout); layout();
+
+// ---- fullscreen + menu
+const bar = document.getElementById("bar");
+document.getElementById("menu").onclick = () => bar.classList.toggle("hidden");
+document.getElementById("fs").onclick = () => {
+  const e = document.documentElement;
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  } else if (!e.requestFullscreen && !e.webkitRequestFullscreen) {
+    // iPhone Safari: no fullscreen for pages; a Home Screen web app opens without browser bars
+    alert(navigator.standalone ? "Already running as a Home Screen app (as full as iPhone allows)."
+          : "iPhone Safari can't make web pages fullscreen.\n\nUse Share \u2192 Add to Home Screen, then open " +
+            "Megatouch from the Home Screen icon: it runs without the browser bars.\nTurn the phone sideways for a bigger picture.");
+  } else {
+    (e.requestFullscreen || e.webkitRequestFullscreen).call(e);
+    if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(() => {});
+  }
+  bar.classList.add("hidden");
+};
+for (const b of document.querySelectorAll("[data-key]")) {
+  b.onclick = () => { fetch("/key", { method: "POST", body: JSON.stringify({ k: b.dataset.key }) });
+                      bar.classList.add("hidden"); };
+}
+
+document.getElementById("scanBtn").onclick = () => {
+  scanLevel = (scanLevel + 1) % SCAN.length; localStorage.setItem("mt_scan", scanLevel); layout();
+};
+
+// ---- "remote off" / "no core" message
+const msg = document.getElementById("msg");
+function showState(st) {
+  msg.style.display = st ? "flex" : "none";
+  msg.textContent = st === "off" ? "Tablet remote is Off. Turn it On in the Megatouch core's OSD menu."
+                  : st === "nocore" ? "The Megatouch core is not running (or it is older than the Tablet remote option)."
+                  : "";
+}
+
+// ---- sound: the core's codec samples, scheduled back to back (starts on the first touch: browsers
+// only allow audio after a user gesture)
+let ac = null, soundOn = localStorage.getItem("mt_sound") !== "off", playAt = 0, audioRunning = false;
+const sndBtn = document.getElementById("snd");
+function sndLabel() { sndBtn.textContent = "Sound: " + (soundOn ? "On" : "Off"); }
+sndLabel();
+sndBtn.onclick = () => { soundOn = !soundOn; localStorage.setItem("mt_sound", soundOn ? "on" : "off"); sndLabel();
+                         startAudio(); bar.classList.add("hidden"); };
+function startAudio() {
+  if (!soundOn) return;
+  if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (ac.state === "suspended") ac.resume();
+  if (!audioRunning) { audioRunning = true; audioLoop(); }
+}
+async function audioLoop() {
+  let after = 0;
+  for (;;) {
+    try {
+      const res = await fetch("/audio?after=" + after, { cache: "no-store" });
+      if (res.status !== 200) { after = 0; await new Promise(r => setTimeout(r, 1000)); continue; }
+      const buf = await res.arrayBuffer();
+      const hv = new DataView(buf);
+      if (buf.byteLength < 16 || hv.getUint8(0) !== 77) continue;
+      const rate = hv.getUint32(4, true);
+      after = hv.getUint32(12, true);
+      const n = (buf.byteLength - 16) >> 2;            // stereo frames
+      if (!soundOn || n === 0) continue;
+      const pcm = new Int16Array(buf, 16, n * 2);
+      const ab = ac.createBuffer(2, n, rate);
+      const l = ab.getChannelData(0), r = ab.getChannelData(1);
+      for (let i = 0; i < n; i++) { l[i] = pcm[i*2] / 32768; r[i] = pcm[i*2+1] / 32768; }
+      const src = ac.createBufferSource(); src.buffer = ab; src.connect(ac.destination);
+      const now = ac.currentTime;
+      if (playAt < now + 0.02 || playAt > now + 0.6) playAt = now + 0.12;   // (re)buffer ~120 ms
+      src.start(playAt); playAt += ab.duration;
+    } catch (e) {
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+
+// ---- touch -> game (events are queued and sent in order)
+let queue = [], sending = false, lastMove = null;
+function push(t, ev) {
+  const r = cv.getBoundingClientRect();
+  const x = Math.max(0, Math.min(W - 1, (ev.clientX - r.left) * W / r.width));
+  const y = Math.max(0, Math.min(H - 1, (ev.clientY - r.top) * H / r.height));
+  if (t === "move") { lastMove = { t, x, y }; } else { if (lastMove) { queue.push(lastMove); lastMove = null; }
+                                                      queue.push({ t, x, y }); }
+  flush();
+}
+async function flush() {
+  if (sending) return;
+  if (lastMove && !queue.length) { queue.push(lastMove); lastMove = null; }
+  if (!queue.length) return;
+  sending = true;
+  const events = queue; queue = [];
+  try { await fetch("/touch", { method: "POST", body: JSON.stringify({ events }) }); } catch (e) {}
+  sending = false;
+  if (queue.length || lastMove) flush();
+}
+let active = null;
+document.addEventListener("pointerdown", startAudio, { capture: true });
+cv.addEventListener("pointerdown", e => { if (active !== null) return; active = e.pointerId;
+  cv.setPointerCapture(e.pointerId); push("down", e); e.preventDefault(); });
+cv.addEventListener("pointermove", e => { if (e.pointerId === active) push("move", e); });
+const end = e => { if (e.pointerId !== active) return; active = null; push("up", e); };
+cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+// ---- frames
+async function inflate(buf) {
+  const ds = new DecompressionStream("deflate");
+  return new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(ds)).arrayBuffer());
+}
+function drawText(d) {
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#ccc"; ctx.font = "16px monospace"; ctx.textBaseline = "top";
+  for (let r = 0; r < 25; r++) {
+    let s = "";
+    for (let c = 0; c < 80; c++) { const ch = d[(r * 80 + c) * 2]; s += ch >= 32 && ch < 127 ? String.fromCharCode(ch) : " "; }
+    ctx.fillText(s, 0, r * 19, W);
+  }
+}
+let seq = 0, frames = 0, t0 = performance.now(), curMode = 0;
+const lut = new Uint32Array(256), idx = new Uint8Array(W * H);   // 8bpp: palette indices kept for palette changes
+async function loop() {
+  for (;;) {
+    try {
+      const res = await fetch("/frame?after=" + seq, { cache: "no-store" });
+      if (res.status === 503) {
+        showState((await res.json()).state); status.textContent = "";
+        await new Promise(r => setTimeout(r, 1000)); continue;
+      }
+      showState(null);
+      const buf = await res.arrayBuffer();
+      const hv = new DataView(buf);
+      if (buf.byteLength < 14 || hv.getUint8(0) !== 77) continue;
+      const mode = hv.getUint8(2), flags = hv.getUint8(3), s = hv.getUint32(8, true), nr = hv.getUint16(12, true);
+      if (flags === 2 || s === seq) continue;                       // no change
+      if (flags === 1 && mode !== curMode) { seq = 0; continue; }   // rows for another mode: ask for a full frame
+      const runs = [];
+      for (let i = 0; i < nr; i++) runs.push([hv.getUint16(14 + i * 4, true), hv.getUint16(16 + i * 4, true)]);
+      const d = await inflate(buf.slice(14 + nr * 4));
+      seq = s; curMode = mode;
+      if (mode === 3) { drawText(d); }
+      else {
+        let o = 0;
+        if (mode === 1) {
+          for (let i = 0; i < 256; i++) lut[i] = 0xff000000 | (d[i*3+2] << 16) | (d[i*3+1] << 8) | d[i*3];
+          o = 768;
+          if (flags === 1) {                      // palette may have changed: redraw kept rows too
+            for (let i = 0; i < W * H; i++) px[i] = lut[idx[i]];
+          }
+        }
+        for (const [y0, n] of runs) {
+          if (mode === 1) {
+            for (let i = y0 * W, e = (y0 + n) * W; i < e; i++) { const v = d[o++]; idx[i] = v; px[i] = lut[v]; }
+          } else {
+            for (let i = y0 * W, e = (y0 + n) * W; i < e; i++) {
+              const v = d[o] | (d[o+1] << 8); o += 2;
+              const r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+              px[i] = 0xff000000 | ((b << 3 | b >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (r << 3 | r >> 2);
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      frames++;
+      const now = performance.now();
+      if (now - t0 > 2000) { status.textContent = (frames * 1000 / (now - t0)).toFixed(1) + " fps"; frames = 0; t0 = now; }
+    } catch (e) {
+      status.textContent = "reconnecting…";
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+if (!("DecompressionStream" in window)) status.textContent = "This browser is too old (needs DecompressionStream).";
+else loop();
+</script>
+</body>
+</html>

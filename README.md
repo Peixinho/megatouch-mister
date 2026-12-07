@@ -1,3 +1,80 @@
+# Megatouch XL on MiSTer (ao486 + FPU fork)
+
+This branch runs the Merit **Megatouch XL** bar-top games on MiSTer: **XL 6000 (r07)**, **XL Gold (r01)**,
+**XL Super 5000 (R5I)** and **XL Titanium**. It is the ao486 core with kblood's x87 FPU, plus the
+Megatouch hardware the games expect.
+
+> **No game files are included and none will be provided.** You need your own dumps: the I/O board ROM,
+> the DS1205 security key and the game CD or hard disk. Please don't ask for them or link them in issues.
+>
+> Not affiliated with, endorsed by or connected to AMI Entertainment or Merit Industries.
+> "Megatouch" is a trademark of its owner and is used here only to say which games the core runs.
+
+## What was added to ao486
+* **Merit I/O board:** ROM disk, the 29F040 flash with its bank switching, and NVRAM. The NVRAM is saved to SD
+  as `savestates/AO486/<rom name>_1.ss`.
+* **DS1205 "MultiKey" security key:** a model of the key's protocol. The key contents come from your dump,
+  loaded with the ROM.
+* **CS4231 / Windows Sound System codec** at 0x224 (DMA1, IRQ5). The games need it to start.
+* **MicroTouch serial touchscreen on COM1**, including the extended calibration (CX) the games use. The MiSTer
+  mouse is the touchscreen, with an optional pointer overlay on HDMI.
+* **ET4000 hidden DAC register,** so the BIOS reports 16-bit modes correctly.
+* **IDE fixes** for the Mitsumi CD driver, and an option to present the CD as the primary channel.
+* **Tablet remote** (optional, off by default): picture, touch and sound in a web browser. See below.
+* The x87 FPU from kblood's fork. The CPU runs at 56 MHz, the default.
+
+## Files you need
+Build the ROM bundle from your MAME set with `tools/megatouch/make_megatouch_rom.py`:
+
+| Game | MAME set | Bundle | Disc / disk |
+|---|---|---|---|
+| XL 6000 r07 | mtchxl6k | `megatouch_xl6000.rom` | r07 CD as .cue/.bin, 2048-byte sectors |
+| XL Gold r01 | mtchxlgld | `megatouch_xlgold.rom` | r01 CD as .cue/.bin |
+| XL Super 5000 R5I | mtchxl5k | `megatouch_super5000.rom` | R5I CD, NAME.DAT fixed (see below) |
+| XL Titanium | — | `megatouch_titanium.rom` (`--blank-board`, any set) | hard disk image as .vhd |
+
+```
+python3 -I tools/megatouch/make_megatouch_rom.py mtchxl6k.zip megatouch_xl6000.rom
+```
+
+Convert a CHD to .cue/.bin with `chdman extractcd`. Put the files in `games/AO486/megatouch/` and copy the launchers
+from `tools/megatouch/mgl/` to `_Unstable/`; they load the right disc and ROM. Copy the core to
+`_Unstable/Megatouch_XL_<date>.rbf`.
+
+Known problems in the dumps:
+* **XL 6000 r07:** the CD has no `MISC\TPICS3.LIB`, so Trivia Whiz and Power Quiz drop to DOS (in MAME too).
+  The same file from the Super 5000 R5I CD works. `tools/megatouch/iso_add_file.py` adds it to a copy of the image.
+* **Super 5000 R5I:** `NAME.DAT` on the CD is missing its first 8 bytes (`Sol\r\nRun`), so attract mode and high
+  scores open the wrong files and the game hangs (MAME marks it not working for this reason). Fix the file and
+  write it back with `tools/megatouch/iso_replace_file.py`.
+* **Titanium (86Box image):** the image is shorter than its own partition. Pad it with zeros to the partition size,
+  or the game loses its settings at every boot.
+* `tools/megatouch/make_megatouch_save.py` can seed the save file from MAME's NVRAM (XL Gold ships with one).
+
+## Playing
+* The mouse is the touchscreen. Coin is the **5** key, Setup is **F2**, and touchscreen calibration is **F3**.
+* For free play, use the game's own Setup menu. On the XL 6000 and Gold, also set "Disable free credits" to No,
+  or it resets free play at every boot.
+
+## Tablet remote
+With **Tablet remote (port 8080) = On** in the OSD, the core copies the codec sound, the screen mode and the
+palette to a reserved DDR area. `tools/megatouch/remote/` holds a small Python 3 service (stdlib only) for
+the MiSTer's Linux. It serves `http://<mister>:8080/` with the picture, touch (sent as mouse moves via uinput),
+sound, and Coin/Setup/Calibrate buttons. Copy the folder to `/media/fat/megatouch_remote/` and start
+`python3 megatouch_remote.py`, for example from `linux/user-startup.sh`.
+
+## Credits
+* ao486 by Aleksander Osman; MiSTer port by Sorgelig and the MiSTer-devel contributors.
+* x87 FPU: kblood (Kasper), https://github.com/kblood/ao486_MiSTer
+* The Megatouch hardware models (DS1205, MicroTouch, I/O board) follow the behaviour of MAME's drivers and
+  devices (mtouchxl, ds1205, microtouch). Thanks to the MAME team and to the people who dumped these games.
+
+## Licence
+As for ao486_MiSTer: `rtl/` is BSD (see LICENSE), and the MiSTer framework in `sys/` is GPL. The new files in
+`rtl/soc/merit/` are GPL-3.0-or-later.
+
+---
+
 # ao486 port for MiSTer by Sorgelig.
 
 MiSTer port of the ao486 core originally written by Aleksander Osman, which has been greatly reworked with many new features and performance added.
