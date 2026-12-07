@@ -13,6 +13,12 @@
 // Only the tablet format is implemented (the game selects it with FT); FD/FH are
 // acknowledged but report nothing.
 //
+// CX (calibrate extended, used by the MicroTouch DOSTOUCH driver, e.g. Megatouch XL Titanium):
+// acknowledged with <SOH>0<CR>, then <SOH>1<CR> on lift-off of the lower-left and of the
+// upper-right target touch (MicroTouch Touch Controllers Reference Guide, "Calibrate Extended").
+// No touch reports are sent meanwhile; R cancels. The scaling is left unchanged: the MiSTer
+// pointer already gives exact screen coordinates.
+//
 // This source file is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published
 // by the Free Software Foundation, either version 3 of the License, or
@@ -133,6 +139,8 @@ reg  [1:0] format     = 0;
 reg        reset_done = 0;
 reg        last_touch = 0;
 reg [13:0] last_x, last_y;
+reg  [1:0] calib      = 0;       // CX in progress: number of targets still to touch
+reg        calib_lift = 0;       // lift-off seen during CX, answer pending
 
 reg [19:0] tick_cnt = 0;
 reg        tick     = 0;
@@ -175,6 +183,8 @@ always @(posedge clk) begin
 		format     <= FMT_UNKNOWN;
 		reset_done <= 0;
 		last_touch <= 0;
+		calib      <= 0;
+		calib_lift <= 0;
 		resp_len   <= 0;
 		resp_pos   <= 0;
 		txq_wr     <= 0;
@@ -210,7 +220,12 @@ always @(posedge clk) begin
 				if (cmd_len == 2 && cmd[0] == "M" && cmd[1] == "P") mode <= MODE_POINT;
 				if (cmd_len == 2 && cmd[0] == "F" && cmd[1] == "T") format <= FMT_TABLET;
 				if (cmd_len == 2 && cmd[0] == "F" && (cmd[1] == "D" || cmd[1] == "H")) format <= FMT_OTHER;
+				if (cmd_len == 2 && cmd[0] == "C" && cmd[1] == "X") begin
+					calib      <= 2'd2;
+					calib_lift <= 0;
+				end
 				if (cmd_len == 1 && cmd[0] == "R") begin
+					calib      <= 0;
 					reset_done <= 1;
 					txq_wr     <= txq_rd;          // drop anything not yet sent
 				end
@@ -230,8 +245,19 @@ always @(posedge clk) begin
 			end
 		end
 
+		// calibration target registered on lift-off
+		if (calib != 0 && touching_d && ~touching) calib_lift <= 1;
+		if (~queued && resp_len == 0 && calib != 0) begin
+			if (calib_lift) begin
+				resp[0] <= SOH; resp[1] <= 8'h31; resp[2] <= CR;
+				resp_len   <= 4'd3; resp_pos <= 0;
+				calib      <= calib - 1'd1;
+				calib_lift <= 0;
+			end
+			last_touch <= 0;
+		end
 		// touch reports (only when no command response is pending and the queue has room)
-		if (~queued && resp_len == 0 && txq_empty && reset_done && format == FMT_TABLET) begin
+		else if (~queued && resp_len == 0 && txq_empty && reset_done && format == FMT_TABLET) begin
 			if ((mode == MODE_STREAM && tick && touching) ||
 			    (mode == MODE_POINT && touching && ~touching_d)) begin
 				resp[0] <= 8'hC8;
