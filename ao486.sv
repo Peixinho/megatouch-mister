@@ -99,7 +99,7 @@ localparam CONF_STR =
 	"P2oP,D0000h-EFFFFh RAM,Off,On;",
 `ifndef DEBUG
 	"H5P2-;",
-	"H5D2D1P2O56,CPU Clock,90MHz,15MHz,30MHz,56MHz;",
+	"H5D2D1P2O56,CPU Clock,56MHz,15MHz,30MHz,45MHz;",
 	"H5h0P2O7,Overclock,Off,100Mhz;",
 	"H5D2P2OF,L1 Cache,On,Off;",
 	"H5D2P2OG,L2 Cache,On,Off;",
@@ -352,8 +352,8 @@ always @(posedge CLK_50M) begin
 	if(sp2 == sp1) uspeed <= sp2;
 end
 
-(* romstyle = "logic" *) wire [27:0] clk_rate[8]  = '{90000000, 15000000, 30000000, 56250000, 100000000, 100000000, 100000000, 100000000 };
-(* romstyle = "logic" *) wire [17:0] speed_div[8] = '{  'h0505,   'h1e1e,   'h0f0f,   'h0808,   'h20504,   'h20504,   'h20504,   'h20504 };
+(* romstyle = "logic" *) wire [27:0] clk_rate[8]  = '{56250000, 15000000, 30000000, 45000000, 100000000, 100000000, 100000000, 100000000 };
+(* romstyle = "logic" *) wire [17:0] speed_div[8] = '{  'h0808,   'h1e1e,   'h0f0f,   'h0a0a,   'h20504,   'h20504,   'h20504,   'h20504 };
 
 always @(posedge CLK_50M) begin
 	reg [2:0] old_speed = 0;

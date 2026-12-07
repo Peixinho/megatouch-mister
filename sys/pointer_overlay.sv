@@ -120,7 +120,7 @@ always @(posedge clk) begin
 	if (vs_in & ~old_vs) vcnt <= 0;
 end
 
-// ---- sprite lookup, pipelined over 3 clocks (the HDMI pixel clock is up to 148.5 MHz)
+// ---- sprite lookup, pipelined over 4 clocks (the HDMI pixel clock is up to 148.5 MHz)
 // The arrow is at most 36 x 57 output pixels, so only the low 6 bits of the offset matter once
 // the in-range checks pass; that keeps the divide-by-3 small.
 wire [12:0] dxs = {1'b0, hcnt} - {1'b0, px};
@@ -140,41 +140,122 @@ always @(posedge clk) begin
 	din1 <= din; hs1 <= hs_in; vs1 <= vs_in; de1 <= de_in;
 end
 
-// stage 2: sprite column/row
-function [4:0] div_scale(input [5:0] v, input [1:0] s);
-	div_scale = (s == 2) ? v / 6'd3 : (s == 1) ? {1'b0, v[5:1]} : v[4:0];
+// v / 3 for 0..63 as a table: a single LUT level per bit (a divider chain is too slow at 148.5 MHz)
+function [4:0] div3(input [5:0] v);
+	case (v)
+		 0: div3 = 5'd0;
+		 1: div3 = 5'd0;
+		 2: div3 = 5'd0;
+		 3: div3 = 5'd1;
+		 4: div3 = 5'd1;
+		 5: div3 = 5'd1;
+		 6: div3 = 5'd2;
+		 7: div3 = 5'd2;
+		 8: div3 = 5'd2;
+		 9: div3 = 5'd3;
+		10: div3 = 5'd3;
+		11: div3 = 5'd3;
+		12: div3 = 5'd4;
+		13: div3 = 5'd4;
+		14: div3 = 5'd4;
+		15: div3 = 5'd5;
+		16: div3 = 5'd5;
+		17: div3 = 5'd5;
+		18: div3 = 5'd6;
+		19: div3 = 5'd6;
+		20: div3 = 5'd6;
+		21: div3 = 5'd7;
+		22: div3 = 5'd7;
+		23: div3 = 5'd7;
+		24: div3 = 5'd8;
+		25: div3 = 5'd8;
+		26: div3 = 5'd8;
+		27: div3 = 5'd9;
+		28: div3 = 5'd9;
+		29: div3 = 5'd9;
+		30: div3 = 5'd10;
+		31: div3 = 5'd10;
+		32: div3 = 5'd10;
+		33: div3 = 5'd11;
+		34: div3 = 5'd11;
+		35: div3 = 5'd11;
+		36: div3 = 5'd12;
+		37: div3 = 5'd12;
+		38: div3 = 5'd12;
+		39: div3 = 5'd13;
+		40: div3 = 5'd13;
+		41: div3 = 5'd13;
+		42: div3 = 5'd14;
+		43: div3 = 5'd14;
+		44: div3 = 5'd14;
+		45: div3 = 5'd15;
+		46: div3 = 5'd15;
+		47: div3 = 5'd15;
+		48: div3 = 5'd16;
+		49: div3 = 5'd16;
+		50: div3 = 5'd16;
+		51: div3 = 5'd17;
+		52: div3 = 5'd17;
+		53: div3 = 5'd17;
+		54: div3 = 5'd18;
+		55: div3 = 5'd18;
+		56: div3 = 5'd18;
+		57: div3 = 5'd19;
+		58: div3 = 5'd19;
+		59: div3 = 5'd19;
+		60: div3 = 5'd20;
+		61: div3 = 5'd20;
+		62: div3 = 5'd20;
+		63: div3 = 5'd21;
+	endcase
 endfunction
 
-reg  [4:0] col2, row2;
+// stage 2: divide by 3 on its own (only needed for the 3x arrow)
+reg  [4:0] dx3, dy3;
+reg  [5:0] dx2, dy2;
 reg        hit2;
 reg [23:0] din2;
 reg        hs2, vs2, de2;
 always @(posedge clk) begin
-	col2 <= div_scale(dx1, scale);
-	row2 <= div_scale(dy1, scale);
+	dx3  <= div3(dx1);
+	dy3  <= div3(dy1);
+	dx2  <= dx1;
+	dy2  <= dy1;
 	hit2 <= hit1;
 	din2 <= din1; hs2 <= hs1; vs2 <= vs1; de2 <= de1;
 end
 
-// stage 3: arrow bitmap
-wire [23:0] rbits = arrow_row(row2);
-reg   [1:0] pix3;
-reg  [23:0] din3;
-reg         hs3, vs3, de3;
+// stage 3: sprite column/row for the current scale
+reg  [4:0] col3, row3;
+reg        hit3;
+reg [23:0] din3;
+reg        hs3, vs3, de3;
 always @(posedge clk) begin
-	pix3 <= hit2 ? rbits[23 - {col2, 1'b0} -: 2] : 2'd0;
+	col3 <= (scale == 2) ? dx3 : (scale == 1) ? dx2[5:1] : dx2[4:0];
+	row3 <= (scale == 2) ? dy3 : (scale == 1) ? dy2[5:1] : dy2[4:0];
+	hit3 <= hit2;
 	din3 <= din2; hs3 <= hs2; vs3 <= vs2; de3 <= de2;
+end
+
+// stage 4: arrow bitmap
+wire [23:0] rbits = arrow_row(row3);
+reg   [1:0] pix4;
+reg  [23:0] din4;
+reg         hs4, vs4, de4;
+always @(posedge clk) begin
+	pix4 <= hit3 ? rbits[23 - {col3, 1'b0} -: 2] : 2'd0;
+	din4 <= din3; hs4 <= hs3; vs4 <= vs3; de4 <= de3;
 end
 
 // output
 always @(posedge clk) begin
-	hs_out <= hs3;
-	vs_out <= vs3;
-	de_out <= de3;
-	case (pix3)
+	hs_out <= hs4;
+	vs_out <= vs4;
+	de_out <= de4;
+	case (pix4)
 		2'd1:    dout <= 24'h000000;
 		2'd2:    dout <= pressed ? 24'hFFE000 : 24'hFFFFFF;
-		default: dout <= din3;
+		default: dout <= din4;
 	endcase
 end
 

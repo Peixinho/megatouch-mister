@@ -754,8 +754,33 @@ wire [7:0] host_io_read_attrib =
 
 //------------------------------------------------------------------------------ dac
 
+reg [2:0] dac_hidden_cnt;
+reg [7:0] dac_hidden;
+wire      dac_hidden_sel = dac_hidden_cnt == 3'd4;
+wire      dac_hicolor    = attrib_reg16[7] && attrib_reg16[5:4] == 2'd2;
+wire [7:0] dac_hidden_q  = { dac_hicolor ? 3'b110 : 3'b100, dac_hidden[4], 1'b0, dac_hidden[2:0] };
+// bit 3 reads 0: for DAC type 24h the BIOS "set 16bpp" (7B7B->7B49) ends by writing 08h here; bit 3 set
+// would send its 10F2 "get" (7B91) down the SC15025 extended-register path, which returns 0 (=0x101 key).
 reg [7:0] dac_mask;
-always @(posedge clk_sys) if(~rst_n) dac_mask <= 8'hFF; else if(io_c_write && io_address == 4'h6) dac_mask <= io_writedata[7:0];
+always @(posedge clk_sys) if(~rst_n) dac_mask <= 8'hFF; else if(io_c_write && io_address == 4'h6 && ~dac_hidden_sel) dac_mask <= io_writedata[7:0];
+
+// Hidden DAC command register (AT&T 20C49x style, as the ET4000 BIOS expects): every 3C6 read
+// bumps a counter; once it reaches 4, 3C6 reads/writes address the hidden register until any
+// other DAC port (3C7-3C9) is accessed. The BIOS (VESA 4F03, INT 10h 10F2) takes the colour depth from its top three bits:
+// they report 110 (16bpp) when the ET4000 hicolor mode is on (attribute 16h, as used for the
+// video output below) and 100 (8bpp) otherwise; the low five bits are kept as written.
+// Without it 4F03 reports 0x101 in mode 0x111 and the Megatouch touch driver halves X.
+always @(posedge clk_sys) begin
+	if(~rst_n) begin
+		dac_hidden_cnt <= 3'd0;
+		dac_hidden     <= 8'd0;
+	end
+	else if((io_c_read_valid || io_c_write) && (io_address == 4'h7 || io_address == 4'h8 || io_address == 4'h9)) dac_hidden_cnt <= 3'd0;
+	else if(io_c_read_valid && io_address == 4'h6) begin
+		if(~dac_hidden_sel) dac_hidden_cnt <= dac_hidden_cnt + 3'd1;
+	end
+	else if(io_c_write && io_address == 4'h6 && dac_hidden_sel) dac_hidden <= io_writedata[7:0];
+end
 
 reg       dac_is_read;
 always @(posedge clk_sys) begin
@@ -814,7 +839,7 @@ wire [7:0] host_io_read_wire =
 	(io_c_read_valid && io_address == 4'h1)                      ? host_io_read_attrib : //attrib read data
 	(io_c_read_valid && io_address == 4'h4)                      ? { 5'd0, seq_io_index } : //seq index
 	(io_c_read_valid && io_address == 4'h5)                      ? host_io_read_seq : //seq data
-	(io_c_read_valid && io_address == 4'h6)                      ? dac_mask : //pel mask
+	(io_c_read_valid && io_address == 4'h6)                      ? (dac_hidden_sel ? dac_hidden_q : dac_mask) : //pel mask / hidden DAC
 	(io_c_read_valid && io_address == 4'h7)                      ? { 6'd0, dac_is_read? 2'b11 : 2'b00 } : //dac state
 	(io_c_read_valid && io_address == 4'h8)                      ? dac_write_index :
 	(io_c_read_valid && io_address == 4'h9)                      ? dac_reg9 :

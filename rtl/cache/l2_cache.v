@@ -240,9 +240,19 @@ localparam [31:0] SAV_DWORDS = 32'h00003FFE;   // file size 0x10000 = (dwords + 
 
 // flash command decoding: byte lane, data and the low 15 address bits of a CPU write
 wire        fl_bank = merit_bank[4];
-wire  [1:0] fl_lane = CPU_BE[0] ? 2'd0 : CPU_BE[1] ? 2'd1 : CPU_BE[2] ? 2'd2 : 2'd3;
-wire  [7:0] fl_data = CPU_DIN >> {fl_lane, 3'b000};
-wire [14:0] fl_a15  = {CPU_ADDR[12:0], fl_lane};
+// The command write is latched first (flc_*) and decoded on the next idle clock: decoding it
+// straight from the CPU bus put the whole CPU address/byte-enable cone in front of the erase
+// registers and limited clk_sys.
+reg         flc_pend;
+reg   [3:0] flc_be;
+reg  [31:0] flc_din;
+reg  [12:0] flc_addr;
+reg  [11:0] flc_seg;
+reg         erase_req, erase_chip;
+reg  [11:0] erase_seg;
+wire  [1:0] fl_lane = flc_be[0] ? 2'd0 : flc_be[1] ? 2'd1 : flc_be[2] ? 2'd2 : 2'd3;
+wire  [7:0] fl_data = flc_din >> {fl_lane, 3'b000};
+wire [14:0] fl_a15  = {flc_addr, fl_lane};
 wire        fl_unl1 = (fl_data == 8'hAA) && (fl_a15 == 15'h5555);
 wire        fl_unl2 = (fl_data == 8'h55) && (fl_a15 == 15'h2AAA);
 wire        sav_rgn = nvr_rgn | (mrt_rgn & fl_bank);
@@ -420,6 +430,8 @@ always @(posedge CLK) begin
 		flash_cyc       <= 3'd0;
 		flash_id        <= 1'b0;
 		flash_armed     <= 1'b0;
+		flc_pend        <= 1'b0;
+		erase_req       <= 1'b0;
 		dbg_dumped      <= 1'b0;
 	end
 	else begin
@@ -566,49 +578,64 @@ always @(posedge CLK) begin
 							state      <= ERASE;
 						end
 
-						// 29F040 command sequences (writes into banks 16..23 that are not program data)
+						// 29F040 command sequences (writes into banks 16..23 that are not program data):
+						// decode the command latched on an earlier clock
+						if (flc_pend) begin
+							flc_pend <= 1'b0;
+							if (fl_data == 8'hF0) begin                        // reset / read array
+								flash_cyc <= 3'd0;
+								flash_id  <= 1'b0;
+							end
+							else case (flash_cyc)
+								0: flash_cyc <= fl_unl1 ? 3'd1 : 3'd0;
+								1: flash_cyc <= fl_unl2 ? 3'd2 : 3'd0;
+								2: begin
+									flash_cyc <= 3'd0;
+									if (fl_a15 == 15'h5555) begin
+										if (fl_data == 8'h90) flash_id    <= 1'b1;  // autoselect
+										if (fl_data == 8'hA0) flash_armed <= 1'b1;  // program
+										if (fl_data == 8'h80) flash_cyc   <= 3'd3;  // erase setup
+									end
+								end
+								3: flash_cyc <= fl_unl1 ? 3'd4 : 3'd0;
+								4: flash_cyc <= fl_unl2 ? 3'd5 : 3'd0;
+								5: begin
+									flash_cyc <= 3'd0;
+									if (fl_data == 8'h30) begin                // sector erase: the 64KB bank
+										erase_req  <= 1'b1;
+										erase_chip <= 1'b0;
+										erase_seg  <= flc_seg;
+									end
+									else if (fl_data == 8'h10 && fl_a15 == 15'h5555) begin  // chip erase
+										erase_req  <= 1'b1;
+										erase_chip <= 1'b1;
+									end
+								end
+								default: flash_cyc <= 3'd0;
+							endcase
+						end
+
+						// a new command write: latch it (program data goes to RAM above)
 						if (CPU_WE & mrt_rgn & fl_bank & ram_rgn) begin
 							flash_armed <= 1'b0;
 							if (~flash_armed) begin
-								if (fl_data == 8'hF0) begin                    // reset / read array
-									flash_cyc <= 3'd0;
-									flash_id  <= 1'b0;
-								end
-								else case (flash_cyc)
-									0: flash_cyc <= fl_unl1 ? 3'd1 : 3'd0;
-									1: flash_cyc <= fl_unl2 ? 3'd2 : 3'd0;
-									2: begin
-										flash_cyc <= 3'd0;
-										if (fl_a15 == 15'h5555) begin
-											if (fl_data == 8'h90) flash_id    <= 1'b1;  // autoselect
-											if (fl_data == 8'hA0) flash_armed <= 1'b1;  // program
-											if (fl_data == 8'h80) flash_cyc   <= 3'd3;  // erase setup
-										end
-									end
-									3: flash_cyc <= fl_unl1 ? 3'd4 : 3'd0;
-									4: flash_cyc <= fl_unl2 ? 3'd5 : 3'd0;
-									5: begin
-										flash_cyc <= 3'd0;
-										if (fl_data == 8'h30) begin                // sector erase: the 64KB bank
-											erase_base <= {merit_seg, 13'd0};
-											erase_data <= 64'd0;
-											erase_end  <= 17'd8192;
-											erase_cnt  <= 17'd0;
-											vgabusy    <= 1'b1;
-											state      <= ERASE;
-										end
-										else if (fl_data == 8'h10 && fl_a15 == 15'h5555) begin  // chip erase
-											erase_base <= {12'hFD1, 13'd0};
-											erase_data <= 64'd0;
-											erase_end  <= 17'd65536;
-											erase_cnt  <= 17'd0;
-											vgabusy    <= 1'b1;
-											state      <= ERASE;
-										end
-									end
-									default: flash_cyc <= 3'd0;
-								endcase
+								flc_pend <= 1'b1;
+								flc_be   <= CPU_BE;
+								flc_din  <= CPU_DIN;
+								flc_addr <= CPU_ADDR[12:0];
+								flc_seg  <= merit_seg;
 							end
+						end
+
+						// start a requested erase once no CPU access is waiting
+						if (erase_req && !flc_pend && !CPU_RD && !CPU_WE && !sav_start) begin
+							erase_req  <= 1'b0;
+							erase_base <= erase_chip ? {12'hFD1, 13'd0} : {erase_seg, 13'd0};
+							erase_data <= 64'd0;
+							erase_end  <= erase_chip ? 17'd65536 : 17'd8192;
+							erase_cnt  <= 17'd0;
+							vgabusy    <= 1'b1;
+							state      <= ERASE;
 						end
 					end
 				end
