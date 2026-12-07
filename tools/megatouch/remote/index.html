@@ -207,12 +207,13 @@ async function loop() {
       const buf = await res.arrayBuffer();
       const hv = new DataView(buf);
       if (buf.byteLength < 14 || hv.getUint8(0) !== 77) continue;
-      const mode = hv.getUint8(2), flags = hv.getUint8(3), s = hv.getUint32(8, true), nr = hv.getUint16(12, true);
+      const mode = hv.getUint8(2), raw = hv.getUint8(3) & 0x80, flags = hv.getUint8(3) & 0x7f,
+            s = hv.getUint32(8, true), nr = hv.getUint16(12, true);
       if (flags === 2 || s === seq) continue;                       // no change
       if (flags === 1 && mode !== curMode) { seq = 0; continue; }   // rows for another mode: ask for a full frame
       const runs = [];
       for (let i = 0; i < nr; i++) runs.push([hv.getUint16(14 + i * 4, true), hv.getUint16(16 + i * 4, true)]);
-      const d = await inflate(buf.slice(14 + nr * 4));
+      const d = raw ? new Uint8Array(buf, 14 + nr * 4) : await inflate(buf.slice(14 + nr * 4));   // small updates come uncompressed
       seq = s; curMode = mode;
       if (mode === 3) { drawText(d); }
       else {

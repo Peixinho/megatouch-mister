@@ -4,6 +4,7 @@ Usage: python3 -I make_megatouch_rom.py <mame_set.zip> <output.rom> [--blank-boa
   mtchxl6k.zip  -> megatouch_xl6000.rom
   mtchxlgld.zip -> megatouch_xlgold.rom
   mtchxl5k.zip  -> megatouch_super5000.rom
+  mtouchxl.zip  -> megatouch_xl1997.rom
   --blank-board fills the board ROM with 0xFF so the BIOS boots the hard disk (XL Titanium HDD image).
 
 Layout (must match rtl/soc/merit/merit_loader.sv):
@@ -22,6 +23,7 @@ KNOWN = {
     "c91dcafd8138d504acdc6ce9621f6cc3119cdb67": "multikey XL Gold",
     "351a3ae14c335ac0b52e6f4976f9819c11a668f9": "sa3014-03_u12-r3 (Super 5000)",
     "b31f05c3819c74a29a46bbcf4de3722bae874df2": "multikey Super 5000",
+    "be7f5cab5b6565f7bf8066282cfe3b42c7d7b7fd": "multikey XL R1 (1997, MAME bad dump, works)",
 }
 BOARD = ("sa3014-04_u12-r00.u12", "sa3014-03_u12-r3")
 

@@ -243,6 +243,8 @@ class Capture:
         self.cur = None              # (mode, lut, rows)
         self.hist = []               # (seq, changed rows or None = all)
         self.cond = threading.Condition()
+        self.cache = {}              # (after, seq) -> packet
+        self.cache_lock = threading.Lock()
         self.last_client = 0
         self.prev_b = self.snap_a = None
         self.t_b = 0.0
@@ -322,15 +324,33 @@ class Capture:
             del self.hist[:-self.HIST]
             self.cond.notify_all()
 
+    # Compressing costs the MiSTer's ARM 40-60 ms for a typical update and 130-300 ms for a full screen, which
+    # was most of the delay between a tap and seeing the result. Updates up to RAW_MAX bytes are sent as they
+    # are (a LAN carries 200 KB in a few ms); bigger ones are compressed. Packets are cached, so several open
+    # pages that are at the same frame cost one packet, not one each.
+    RAW_MAX = 200 * 1024
+
     def packet(self, after):
+        with self.cache_lock:
+            hit = self.cache.get((after, self.seq))
+        if hit is not None:
+            return hit
+        seq, pk = self._packet(after)
+        with self.cache_lock:
+            self.cache[(after, seq)] = pk
+            while len(self.cache) > 8:
+                del self.cache[next(iter(self.cache))]
+        return pk
+
+    def _packet(self, after):
         """frame data for a client that has frame `after` (0 = none): changed rows only when possible"""
         with self.cond:
             if self.cur is None:
-                return b""
+                return 0, b""
             mode, lut, rows = self.cur
             seq = self.seq
             if after == seq:                                    # nothing new (long poll timed out)
-                return struct.pack("<2sBBHHIH", b"MT", mode, 2, W, H, seq, 0)
+                return seq, struct.pack("<2sBBHHIH", b"MT", mode, 2, W, H, seq, 0)
             need = set()
             if after and mode != 3 and self.hist and self.hist[0][0] <= after + 1 and after < seq:
                 for s, ch in self.hist:
@@ -349,8 +369,9 @@ class Capture:
             else:
                 runs.append([y, 1])
         body = lut + b"".join(rows[y] for y in ys)
-        hdr = struct.pack("<2sBBHHIH", b"MT", mode, need is not None, W, H, seq, len(runs))
-        return hdr + b"".join(struct.pack("<HH", a, n) for a, n in runs) + zlib.compress(body, 1)
+        raw = len(body) <= self.RAW_MAX
+        hdr = struct.pack("<2sBBHHIH", b"MT", mode, (need is not None) | (0x80 if raw else 0), W, H, seq, len(runs))
+        return seq, hdr + b"".join(struct.pack("<HH", a, n) for a, n in runs) + (body if raw else zlib.compress(body, 1))
 
     def run(self):
         grabs, stat_t, stat_seq, busy = 0, time.time(), 0, 0.0
