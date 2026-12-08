@@ -62,12 +62,20 @@ Known problems in the dumps:
 * For free play, use the game's own Setup menu. On the XL 6000 and Gold, also set "Disable free credits" to No,
   or it resets free play at every boot.
 
-## Tablet remote
-With **Tablet remote (port 8080) = On** in the OSD, the core copies the codec sound, the screen mode and the
-palette to a reserved DDR area. `tools/megatouch/remote/` holds a small Python 3 service (stdlib only) for
-the MiSTer's Linux. It serves `http://<mister>:8080/` with the picture, touch (sent as mouse moves via uinput),
-sound, and Coin/Setup/Calibrate buttons. Copy the folder to `/media/fat/megatouch_remote/` and start
-`python3 megatouch_remote.py`, for example from `linux/user-startup.sh`.
+## Tablet remote (optional)
+Play from a tablet or phone browser: picture, touch, sound, and Coin/Setup/Calibrate buttons. Nothing of it runs
+unless you turn it on; the games don't need it.
+
+To use it, run **megatouch_remote_setup** once from the MiSTer's Scripts menu (the release zip puts it there,
+with the service in `megatouch_remote/`). It starts the service and adds it to `linux/user-startup.sh`, so it
+starts at every boot. Then set **Tablet remote (port 8080) = On** in the core's OSD and open
+`http://<mister>:8080/`; the script shows the address. To stop using it, delete the lines between
+`megatouch_remote: BEGIN` and `END` in `linux/user-startup.sh`.
+
+How it works: with the OSD option On, the core copies the codec sound, the screen mode and the palette to a
+reserved DDR area. The service (`tools/megatouch/remote/`, Python 3, stdlib only) reads them from `/dev/mem`,
+serves the page, and sends touches back as mouse moves via uinput. Without the core it only checks for it a few
+times a second.
 
 ## Credits
 * ao486 by Aleksander Osman; MiSTer port by Sorgelig and the MiSTer-devel contributors.
