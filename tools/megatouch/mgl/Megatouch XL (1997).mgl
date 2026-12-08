@@ -1,0 +1,6 @@
+<mistergamedescription>
+  <rbf>_Unstable/_Core/Megatouch_XL</rbf>
+  <file delay="1" type="s" index="4" path="/media/fat/games/AO486/megatouch/xl1997_r1.cue"/>
+  <reset delay="1"/>
+  <file delay="2" type="f" index="1" path="/media/fat/games/AO486/megatouch/megatouch_xl1997.rom"/>
+</mistergamedescription>

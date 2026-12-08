@@ -1,6 +1,6 @@
 # Megatouch XL on MiSTer (ao486 + FPU fork)
 
-This branch runs the Merit **Megatouch XL** bar-top games on MiSTer: **XL 6000 (r07)**, **XL Gold (r01)**,
+This branch runs the Merit **Megatouch XL** bar-top games on MiSTer: **XL (1997, R1)**, **XL 6000 (r07)**, **XL Gold (r01)**,
 **XL Super 5000 (R5I)** and **XL Titanium**. It is the ao486 core with kblood's x87 FPU, plus the
 Megatouch hardware the games expect.
 
@@ -23,23 +23,29 @@ Megatouch hardware the games expect.
 * **Tablet remote** (optional, off by default): picture, touch and sound in a web browser. See below.
 * The x87 FPU from kblood's fork. The CPU runs at 56 MHz, the default.
 
-## Files you need
-Build the ROM bundle from your MAME set with `tools/megatouch/make_megatouch_rom.py`:
+## Installing
+Unzip the release zip to the root of the SD card. It holds the core (`_Unstable/_Core/Megatouch_XL_<date>.rbf`)
+and one launcher per game (`_Unstable/Megatouch XL ….mgl`). Nothing needs renaming: the launchers name the core
+without its date, and MiSTer picks the newest one, so a new release just replaces the zip's files. The core sits
+in `_Core/` because on its own (no ROM) it doesn't boot; start the games from the launchers.
 
-| Game | MAME set | Bundle | Disc / disk |
+Then add your own game files to `games/AO486/megatouch/` (below).
+
+## Files you need
+Build the ROM bundle from your MAME set with `tools/megatouch/make_megatouch_rom.py`, and convert a CHD to .cue/.bin
+(2048-byte sectors) with `chdman extractcd`. The launchers expect these names:
+
+| Game | MAME set | ROM bundle | Disc / disk |
 |---|---|---|---|
-| XL 6000 r07 | mtchxl6k | `megatouch_xl6000.rom` | r07 CD as .cue/.bin, 2048-byte sectors |
-| XL Gold r01 | mtchxlgld | `megatouch_xlgold.rom` | r01 CD as .cue/.bin |
-| XL Super 5000 R5I | mtchxl5k | `megatouch_super5000.rom` | R5I CD, NAME.DAT fixed (see below) |
-| XL Titanium | — | `megatouch_titanium.rom` (`--blank-board`, any set) | hard disk image as .vhd |
+| XL (1997) R1 | mtouchxl | `megatouch_xl1997.rom` | `xl1997_r1.cue` |
+| XL Super 5000 R5I | mtchxl5k | `megatouch_super5000.rom` | `super5000_r5i_fixed.cue` (NAME.DAT fixed, see below) |
+| XL 6000 r07 | mtchxl6k | `megatouch_xl6000.rom` | `r07_trivia.cue` (TPICS3.LIB added, see below) |
+| XL Gold r01 | mtchxlgld | `megatouch_xlgold.rom` | `xlgold_r01.cue` |
+| XL Titanium | — | `megatouch_titanium.rom` (`--blank-board`, any set) | `titanium.vhd` (hard disk image) |
 
 ```
 python3 -I tools/megatouch/make_megatouch_rom.py mtchxl6k.zip megatouch_xl6000.rom
 ```
-
-Convert a CHD to .cue/.bin with `chdman extractcd`. Put the files in `games/AO486/megatouch/` and copy the launchers
-from `tools/megatouch/mgl/` to `_Unstable/`; they load the right disc and ROM. Copy the core to
-`_Unstable/Megatouch_XL_<date>.rbf`.
 
 Known problems in the dumps:
 * **XL 6000 r07:** the CD has no `MISC\TPICS3.LIB`, so Trivia Whiz and Power Quiz drop to DOS (in MAME too).

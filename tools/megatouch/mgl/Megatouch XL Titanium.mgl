@@ -1,5 +1,5 @@
 <mistergamedescription>
-  <rbf>_Unstable/Megatouch_XL</rbf>
+  <rbf>_Unstable/_Core/Megatouch_XL</rbf>
   <file delay="1" type="s" index="4" path="/media/fat/games/AO486/megatouch/titanium.vhd"/>
   <reset delay="1"/>
   <file delay="2" type="f" index="1" path="/media/fat/games/AO486/megatouch/megatouch_titanium.rom"/>
